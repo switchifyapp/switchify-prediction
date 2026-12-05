@@ -400,6 +400,10 @@ class Neural(unittest.TestCase):
                             ('License: Apache-2.0', 'Classifier: License :: OSI Approved :: MIT License'), ()):
                 package('kernels-1', *headers)
                 stops(in_notices, 'kernels does not declare exactly Apache-2.0')
+            # A malformed line would hide the MIT classifier after it.
+            package('kernels-1', 'License: Apache-2.0', 'not a header',
+                    'Classifier: License :: OSI Approved :: MIT License')
+            stops(in_notices, 'kernels-1.dist-info/METADATA could not be read')
             package('kernels-1', 'License: Apache-2.0')
             # An exempt package that starts shipping its licence is exempt no more.
             touch(site, 'kernels-1.dist-info/licenses/LICENSE')

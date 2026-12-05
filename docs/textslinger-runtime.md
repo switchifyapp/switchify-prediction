@@ -48,16 +48,18 @@ covers `libiomp5md.dll` and `libiompstubs5md.dll`. Under it, the product's maker
 The Intel Simplified Software License (`notices/intel/mkl-LICENSE.txt`) covers the oneMKL
 code. It requires the product's maker to:
 
-- redistribute it unmodified, and reproduce its terms in the product's documentation
-  (Intel's text carries no separate copyright line);
+- redistribute it unmodified, and reproduce its terms with the software and in the
+  product's documentation (Intel's text carries no separate copyright line);
 - permit no reverse engineering, decompiling or disassembly of it;
 - not use Intel's name to endorse or promote the product;
 - take full responsibility for uses where failure may cause injury or death;
-- comply with export laws. Rust code compiled into some packages (tokenizers, kernels,
-safetensors, pydantic_core and hf_xet) is not yet listed crate by crate; see
-switchifyapp/switchify-prediction#99. The macOS
-runtimes have no neural model: PyTorch has no Intel Mac build, and its Apple Silicon
-build needs macOS 14, newer than the macOS 13.3 Switchify PC supports.
+- comply with the laws on its use, transfer, import and export.
+
+Rust code compiled into some packages (tokenizers, kernels, safetensors, pydantic_core
+and hf_xet) is not yet listed crate by crate; see switchifyapp/switchify-prediction#99.
+
+The macOS runtimes have no neural model: PyTorch has no Intel Mac build, and its Apple
+Silicon build needs macOS 14, newer than the macOS 13.3 Switchify PC supports.
 
 Targets: `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` and `x86_64-apple-darwin`.
 Switchify PC also runs the Windows x64 runtime on Windows ARM64, using Windows' x64

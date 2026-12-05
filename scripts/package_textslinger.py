@@ -380,6 +380,9 @@ def declared_licences(info):
     # spread over several lines is read whole, and ignores the keys' case.
     headers = email.parser.HeaderParser().parsestr(
         (info / 'METADATA').read_text(encoding='utf-8', errors='replace'), headersonly=True)
+    # A malformed line would end the headers early and hide the rest.
+    if headers.defects:
+        raise SystemExit(f'{info.name}/METADATA could not be read: {headers.defects}')
     expression = headers.get_all('License-Expression') or []
     if expression:
         return [letters(value) for value in expression]
