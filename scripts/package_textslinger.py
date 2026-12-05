@@ -16,8 +16,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -320,7 +322,7 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
         rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` and `torch/lib/libiompstubs5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
-| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0) and protobuf (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
+| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0), protobuf (BSD-3-Clause) with its utf8_range (MIT), FlatBuffers (Apache-2.0) and pybind11 (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
 | Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | Microsoft Visual C++ runtime files that wheels bundle: {bundled} | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
@@ -362,7 +364,6 @@ def licence_files(info):
 
 def package_name(name):
     """A distribution name in its normalised form, as in dist-info folders."""
-    import re
     return re.sub(r'[-_.]+', '_', name).lower()
 
 
@@ -370,19 +371,24 @@ def letters(text):
     return ''.join(character for character in text.lower() if character.isalnum())
 
 
-def declared_licence(info):
-    """The License, License-Expression and licence classifier lines of a
-    *.dist-info folder's METADATA, as one string."""
+def declared_licences(info):
+    """Each licence a *.dist-info folder's METADATA declares, in letters and
+    digits only: its License-Expression if it has one, otherwise each License
+    value and licence classifier."""
     headers = (info / 'METADATA').read_text(encoding='utf-8', errors='replace').split('\n\n', 1)[0]
-    return '\n'.join(line for line in headers.splitlines()
-                     if line.startswith(('License:', 'License-Expression:', 'Classifier: License')))
+    fields = [line.partition(':') for line in headers.splitlines()]
+    expression = [value for key, _, value in fields if key == 'License-Expression']
+    if expression:
+        return [letters(value) for value in expression]
+    return [letters(value) for key, _, value in fields
+            if key == 'License' or (key == 'Classifier' and value.strip().startswith('License'))]
 
 
 def check_licence_files(site, in_notices):
     """Fail if a package ships no licence text and the notices do not carry
     it, so a new package cannot slip in unattributed. A package the notices
-    carry must be installed, and its metadata must not declare another
-    licence than the notices give."""
+    carry must be installed, still ship no licence text, and declare exactly
+    the licence the notices give."""
     infos = {package_name(info.name.split('-')[0]): info for info in site.glob('*.dist-info')}
     in_notices = {package_name(name): licence for name, licence in in_notices.items()}
     problems = [f'{info.name} has no licence text' for name, info in sorted(infos.items())
@@ -391,9 +397,11 @@ def check_licence_files(site, in_notices):
         if name not in infos:
             problems.append(f'{name} is not installed')
             continue
-        declared = letters(declared_licence(infos[name]))
-        if declared and not any(spelling in declared for spelling in LICENCE_SPELLINGS[licence]):
-            problems.append(f'{name} declares another licence than {licence}')
+        if licence_files(infos[name]):
+            problems.append(f'{name} now ships a licence text; drop it from the notices')
+        declared = declared_licences(infos[name])
+        if not declared or not all(value in LICENCE_SPELLINGS[licence] for value in declared):
+            problems.append(f'{name} does not declare exactly {licence}')
     if problems:
         raise SystemExit('Licence texts do not match the runtime: ' + '; '.join(problems))
 
@@ -487,7 +495,6 @@ ADDED_DLL_DIRECTORIES = ('torch/lib',)
 
 def pe_imports(data):
     """DLL names a PE file imports, including delay-loaded ones."""
-    import struct
     if data[:2] != b'MZ':
         return []
     pe = struct.unpack_from('<I', data, 0x3C)[0]
@@ -721,7 +728,6 @@ def package(output, work, uv='uv', target=None):
 def file_version(data):
     """The (major, minor, build, revision) file version of a PE file's
     VS_FIXEDFILEINFO, or None when it has none."""
-    import struct
     at = data.find(b'\xbd\x04\xef\xfe')
     if at < 0 or len(data) < at + 16:
         return None
@@ -811,8 +817,10 @@ NEURAL_LICENSES = ('intel', 'apache-2.0', 'sentencepiece')
 # names with a hash added.
 BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')
 # How package metadata may spell each licence the notices carry for packages
-# that ship no licence file, in letters and digits only.
-LICENCE_SPELLINGS = {'Apache-2.0': ('apache20', 'apachesoftwarelicense')}
+# that ship no licence file, in letters and digits only. A declaration must
+# be one of them exactly: "Apache-2.0 AND GPL-3.0-only" is not Apache-2.0.
+LICENCE_SPELLINGS = {'Apache-2.0': {'apache20', 'apachelicense20', 'apachelicenseversion20',
+                                   'licenseosiapprovedapachesoftwarelicense'}}
 
 
 def neural_model_files(model, work, attempts=3, delay=10.0):
@@ -845,7 +853,6 @@ def derive_words(arpa, destination, min_log10):
     """Write "word<TAB>log10 frequency" for each word of the gzip ARPA unigram
     model at least min_log10 likely and spelled with letters and apostrophes,
     in the model's order."""
-    import re
     # At least one letter: the model also has bare apostrophes.
     spelled = re.compile(r"[A-Za-z']*[A-Za-z][A-Za-z']*")
     count = 0

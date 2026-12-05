@@ -26,13 +26,25 @@ load the model from its path in the runtime: without them, loading the model mak
 transformers look up optional kernels on Hugging Face.
 
 A product that ships the Windows x64 runtime takes on Intel's terms for the code in
-PyTorch. Under the End User License Agreement for Developer Tools, which covers
-`libiomp5md.dll` and `libiompstubs5md.dll`, it may distribute them only as part of the
-product, under a licence agreement that prohibits reverse engineering, decompiling or
-disassembling them; it must not use Intel's names or trademarks to market the product
-or say Intel certifies it; and it indemnifies Intel. The Intel Simplified Software
-License, which covers the oneMKL code, requires its terms to be reproduced in the
-product's documentation. Rust code compiled into some packages (tokenizers, kernels,
+PyTorch. The End User License Agreement for Developer Tools (`notices/intel/openmp-LICENSE.txt`)
+covers `libiomp5md.dll` and `libiompstubs5md.dll`. Under it, the product's maker:
+
+- distributes them only as part of the product, under a licence agreement that prohibits
+  reverse engineering, decompiling or disassembling them (section 2.1.D(1) and (2));
+- is alone responsible to its customers for updates, support and liability, does not say
+  Intel certifies or guarantees the product, does not use Intel's names or trademarks to
+  market it, follows any further restrictions in Intel's redistribution files, and
+  indemnifies Intel (section 2.1.D(4));
+- makes Intel's limitations of liability binding on its customers (section 7.3);
+- keeps Intel's notices in place, and does not offer the files as a hosted service
+  (section 3.1);
+- takes responsibility for uses where failure could cause injury or death (section 3.3),
+  worth weighing for assistive technology;
+- complies with export laws (section 12.2).
+
+The Intel Simplified Software License (`notices/intel/mkl-LICENSE.txt`), which covers the
+oneMKL code, requires its terms to be reproduced in the product's documentation; Intel's
+text carries no separate copyright line. Rust code compiled into some packages (tokenizers, kernels,
 safetensors, pydantic_core and hf_xet) is not yet listed crate by crate; see
 switchifyapp/switchify-prediction#99. The macOS
 runtimes have no neural model: PyTorch has no Intel Mac build, and its Apple Silicon
