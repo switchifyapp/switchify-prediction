@@ -81,26 +81,58 @@
       "vcruntime140_threads.dll"
     ],
     "model": {
-      "name": "opt-125m-aac",
+      "name": "gpt-neo-125m",
       "download_urls": [
-        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-3/opt-125m-aac.zip",
-        "https://zenodo.org/api/records/24266154/files/opt-125m-aac.zip/content"
+        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-4/{file}",
+        "https://huggingface.co/EleutherAI/gpt-neo-125m/resolve/21def0189f5705e2521767faed922f1f15e7d7db/{file}"
       ],
-      "zip_bytes": 462086361,
-      "zip_sha256": "68cf6bc4932e10d3e80a79d54983404d212991a758801202121c78852a03b316",
-      "safetensors_sha256": "d5e43e5fab950ee3f3104f2a506f0311a0506085d2385260a83b911aeb838e00",
-      "source": "Supplementary materials: Adapting Large Language Models for Character-based Augmentative and Alternative Communication, Zenodo record 24266154, by the TextSlinger authors",
-      "permission": "Redistributed in Switchify PC with the authors' permission.",
-      "base": {
-        "name": "OPT-125M by Meta",
-        "licence": "Meta's OPT licence, given with the model",
-        "url": "https://huggingface.co/facebook/opt-125m"
-      }
+      "files": {
+        "config.json": {
+          "bytes": 1007,
+          "sha256": "dace197ce91788731063527367b0a6766d7d3a4ab72c671fabf16dbbf9037e16"
+        },
+        "generation_config.json": {
+          "bytes": 119,
+          "sha256": "a7996263aa24aca6c74d9edfe19dbb3af742c572ada10f73c88c3a5e30ba5c14"
+        },
+        "model.safetensors": {
+          "bytes": 525979192,
+          "sha256": "52738cbfb54e25a232598242f60ef19ee193d36090b98fe649b10c02724b3521"
+        },
+        "tokenizer.json": {
+          "bytes": 2107652,
+          "sha256": "f6ed3d307010c244c22aeffbde05f419cf277c23e64cf98b673cac5449cfeff5"
+        },
+        "tokenizer_config.json": {
+          "bytes": 727,
+          "sha256": "fd1d9aed595c7ad9e64cf65c74e94bddc9dc1608e178a4f60380c8373813f30f"
+        },
+        "special_tokens_map.json": {
+          "bytes": 357,
+          "sha256": "a00e1f660c842693e7f667898759c24eb538c2dbb09b91c22dbde1b45d4cdee8"
+        },
+        "vocab.json": {
+          "bytes": 898669,
+          "sha256": "03087853bc70c618b66e7c7a43e787d2db4c469416beac9a483e53dad1f72f27"
+        },
+        "merges.txt": {
+          "bytes": 456318,
+          "sha256": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5"
+        },
+        "README.md": {
+          "bytes": 4100,
+          "sha256": "c76aab9c03b38833cf58c4f30f6a2617b578106fb62f2e52bfc34bfb3d370fda"
+        }
+      },
+      "safetensors_sha256": "e94dee3f1b1d6558099c9d4b3cf69ca9effee4984210c7b38a8e97e8ab3a52b5",
+      "licence": "MIT; the licence and the model card are in `gpt-neo-125m/`",
+      "source": "GPT-Neo 125M by EleutherAI, Hugging Face EleutherAI/gpt-neo-125m at revision 21def0189f5705e2521767faed922f1f15e7d7db",
+      "url": "https://huggingface.co/EleutherAI/gpt-neo-125m"
     },
     "words": {
       "name": "words.tsv",
       "download_urls": [
-        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-3/mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa.gz",
+        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-4/mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa.gz",
         "https://zenodo.org/api/records/24264594/files/mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa.gz/content"
       ],
       "gzip_bytes": 45056730,
@@ -108,7 +140,7 @@
       "min_log10": -7.5,
       "sha256": "04b61901cd1682ee3d1f2d529de77ede6c5ecb821bb9db87688e0498a6b12478",
       "source": "mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa, Zenodo record 24264594, by the TextSlinger authors",
-      "licence": "CC BY 4.0, by Keith Vertanen",
+      "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), by Keith Vertanen",
       "changes": "Filtered to words spelled with letters and apostrophes, at least 10^-7.5 likely, with their log10 frequencies"
     }
   }

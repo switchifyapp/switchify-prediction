@@ -1,8 +1,8 @@
 # TextSlinger runtime
 
 Switchify PC's word suggestions come from [TextSlinger](https://github.com/kdv123/textslinger):
-its n-gram model on every platform, and on Windows x64 also its `opt-125m-aac`
-neural model, which reads the whole context. This repository builds the
+its n-gram model on every platform, and on Windows x64 also EleutherAI's GPT-Neo 125M,
+run as a TextSlinger neural model, which reads the whole context. This repository builds the
 runtime it bundles, for each platform, and publishes it with each release as
 `textslinger-runtime-<target>.zip` plus a `.sha256` file. Switchify PC pins the
 archive by hash at build time. Installed apps never download it.
@@ -14,7 +14,7 @@ archive by hash at build time. Installed apps never download it.
 | `python.exe` or `bin/python3.12` | Standalone CPython 3.12.16 from python-build-standalone 20261110, without tests, tkinter, idlelib, ensurepip, lib2to3 or turtledemo |
 | site-packages | numpy, textslinger and KenLM. On Windows x64 also CPU PyTorch, transformers and the rest of TextSlinger's `llm` packages, from `textslinger/neural-x86_64-pc-windows-msvc.txt` |
 | `model/mix_case_c4_0.90_subtitle_0.75_12gram_4e-9.kenlm` | The binary mixed-case 12-gram character model (letters in both cases, apostrophe and space), redistributed with the TextSlinger authors' permission |
-| `model/opt-125m-aac/` | Windows x64 only. OPT-125M fine-tuned on conversation by the TextSlinger authors, converted to bf16 safetensors with its output weights stored once, redistributed with their permission |
+| `model/gpt-neo-125m/` | Windows x64 only. GPT-Neo 125M by EleutherAI (MIT), converted to bf16 safetensors with its output weights stored once; its tokenizer files are unchanged |
 | `model/words.tsv` | Windows x64 only. `word<TAB>log10 frequency` for the words TextSlinger's mixed-case word unigram model gives at least 10^-7.5, spelled with letters and apostrophes |
 | `msvcp140.dll` and the other Visual C++ runtime files | Windows x64 only. The parts PyTorch needs that its wheel does not ship, copied from Visual Studio as one matching set that also replaces the interpreter's own copies, so no Visual C++ Redistributable is needed |
 | `manifest.json` | Target, interpreter and model paths, the model's alphabet, component versions, and on Windows x64 a `neural` entry with the neural model's and word list's paths |
@@ -38,14 +38,14 @@ a newer Cython, so the KenLM notice would no longer describe unmodified source.
 
 ## Building
 
-`textslinger/runtime.json` pins every input: the Python archive for each target,
+`textslinger/runtime.json` pins every downloaded input: the Python archive for each target,
 the package wheels and KenLM source by SHA-256, the KenLM build tools, and the models.
 The neural model's packages are pinned by hash in `textslinger/neural-<target>.txt`,
 generated from `textslinger/neural.in` with `uv pip compile` (see the file's header).
 The converted neural model and the derived word list are pinned by the hash of the
-build's output, so a change in the conversion fails the build. The one input not
-pinned is the Visual C++ runtime, which comes from the build machine's Visual Studio:
-its version is recorded in `manifest.json` and `notices/NOTICE.md`.
+build's output, so a change in the conversion fails the build. The Visual C++ runtime
+files come from the build machine's Visual Studio rather than a download; their version
+is recorded in `manifest.json` and `notices/NOTICE.md`.
 On Windows x64 or macOS, with uv, git, Python 3.10.12 or newer and a C++ compiler
 (Visual Studio C++ tools or Xcode command line tools):
 
@@ -74,9 +74,12 @@ The model comes from this repository's [`textslinger-model-2`](https://github.co
 release first, and from OSF if that fails. That release holds an unchanged copy of the
 OSF file, published with the TextSlinger authors' permission, so a build does not depend
 on OSF being reachable. Whichever source is used must match the pinned size and hash.
-The neural model and the word unigram model the word list comes from are in the
-[`textslinger-model-3`](https://github.com/switchifyapp/switchify-prediction/releases/tag/textslinger-model-3)
-release, with Zenodo as the fallback, in the same way.
+The neural model's files and the word unigram model the word list comes from are in the
+[`textslinger-model-4`](https://github.com/switchifyapp/switchify-prediction/releases/tag/textslinger-model-4)
+release, with Hugging Face (at a fixed revision) and Zenodo as the fallbacks, in the same
+way. GPT-Neo's licence is stored in `textslinger/licenses/gpt-neo-125m/`, because its
+Hugging Face repository gives it only by name; it ships in `notices/gpt-neo-125m/` with
+the model card.
 A different model gets a new `textslinger-model-<n>` release; existing ones never change.
 
 The CPython licence texts in `textslinger/licenses/python-build-standalone/` come from

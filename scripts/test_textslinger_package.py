@@ -234,14 +234,37 @@ class Neural(unittest.TestCase):
 
     def test_neural_sources_come_from_our_copy_first_and_are_hash_pinned(self):
         neural = self.pins['neural']
-        for source in (neural['model'], neural['words']):
-            self.assertTrue(source['download_urls'][0].startswith(
-                'https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-'))
-            self.assertTrue(source['download_urls'][-1].startswith('https://zenodo.org/'))
-        for digest in (neural['model']['zip_sha256'], neural['model']['safetensors_sha256'],
-                       neural['words']['gzip_sha256'], neural['words']['sha256']):
+        ours = 'https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-'
+        model, words = neural['model'], neural['words']
+        self.assertTrue(model['download_urls'][0].startswith(ours))
+        # Hugging Face at a fixed revision, never a branch that can move.
+        self.assertRegex(model['download_urls'][-1],
+                         r'^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/\{file\}$')
+        self.assertTrue(words['download_urls'][0].startswith(ours))
+        self.assertTrue(words['download_urls'][-1].startswith('https://zenodo.org/'))
+        self.assertIn('model.safetensors', model['files'])
+        self.assertTrue(set(pkg.MODEL_TOKENIZER) | {pkg.MODEL_CARD} <= set(model['files']))
+        digests = [pin['sha256'] for pin in model['files'].values()]
+        digests += [model['safetensors_sha256'], words['gzip_sha256'], words['sha256']]
+        for digest in digests:
             self.assertRegex(digest, r'^[0-9a-f]{64}$')
             self.assertNotEqual(digest, '0' * 64)
+        self.assertTrue(pkg.MODEL_LICENSE.is_file())
+
+    def test_each_model_file_comes_from_the_first_source_that_has_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror = Path(directory, 'mirror')
+            mirror.mkdir()
+            (mirror / 'config.json').write_text('{}')
+            model = {'name': 'm', 'download_urls': [Path(directory, 'missing').as_uri() + '/{file}',
+                                                     mirror.as_uri() + '/{file}'],
+                     'files': {'config.json': {'bytes': 2, 'sha256': pkg.sha256(mirror / 'config.json')}}}
+            folder = pkg.neural_model_files(model, Path(directory, 'work'), attempts=1, delay=0)
+            self.assertEqual((folder / 'config.json').read_text(), '{}')
+            model['files']['config.json']['sha256'] = '0' * 64
+            (folder / 'config.json').unlink()
+            with self.assertRaises(SystemExit):
+                pkg.neural_model_files(model, Path(directory, 'work'), attempts=1, delay=0)
 
     def test_word_list_keeps_likely_spelled_words_in_model_order(self):
         import gzip
@@ -307,36 +330,34 @@ class Neural(unittest.TestCase):
             (crt / 'vcruntime140.dll').write_bytes(b'no version')
             with self.assertRaises(SystemExit):
                 pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
+            # Nor can an unversioned file with no copy to replace.
+            (crt / 'unversioned.dll').write_bytes(b'no version')
+            with self.assertRaises(SystemExit):
+                pkg.install_msvc_runtime(runtime, ['unversioned.dll'], crt)
             (crt / 'msvcp140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
             (crt / 'other.dll').write_bytes(fixed_file_info((14, 51, 0, 0)))
             with self.assertRaises(SystemExit):
                 pkg.install_msvc_runtime(runtime, ['msvcp140.dll', 'other.dll'], crt)
 
-    def test_a_zip_cannot_write_outside_its_folder(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory, 'm.zip')
-            with zipfile.ZipFile(archive, 'w') as zf:
-                zf.writestr('model/config.json', '{}')
-            pkg.safe_extract_zip(archive, Path(directory, 'out'))
-            self.assertTrue(Path(directory, 'out/model/config.json').is_file())
-            with zipfile.ZipFile(archive, 'w') as zf:
-                zf.writestr('../escape.txt', 'x')
-            with self.assertRaises(SystemExit):
-                pkg.safe_extract_zip(archive, Path(directory, 'out'))
-            self.assertFalse(Path(directory, 'escape.txt').exists())
-
     def test_notices_list_the_neural_components_only_where_they_ship(self):
         with tempfile.TemporaryDirectory() as directory:
-            for neural, expected in (('14.44.35211.0', True), (None, False)):
-                runtime = Path(directory, str(neural))
+            card = Path(directory, 'README.md')
+            card.write_text('license: mit')
+            for msvc, expected in (('14.44.35211.0', True), (None, False)):
+                runtime = Path(directory, str(msvc))
                 licenses = Path(directory, 'kenlm')
                 licenses.mkdir(exist_ok=True)
                 runtime.mkdir()
-                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, neural=neural)
+                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, msvc_version=msvc,
+                                  model_card=card if msvc else None)
                 notice = (runtime / 'notices/NOTICE.md').read_text()
-                for name in ('PyTorch', 'transformers', 'opt-125m-aac', 'OPT-125M by Meta', 'words.tsv',
-                             'CC BY 4.0', 'Visual C++', '14.44.35211.0'):
+                for name in ('PyTorch', 'transformers', 'gpt-neo-125m', 'EleutherAI', 'words.tsv',
+                             'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Visual C++', '14.44.35211.0'):
                     self.assertEqual(name in notice, expected, name)
+                # The model's licence and card ship beside the notice.
+                model = runtime / 'notices/gpt-neo-125m'
+                self.assertEqual((model / 'LICENSE').is_file(), expected)
+                self.assertEqual((model / 'README.md').is_file(), expected)
 
 
 class Record(unittest.TestCase):

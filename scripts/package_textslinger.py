@@ -287,9 +287,9 @@ def prune_record(record, site):
     record.write_text(output.getvalue(), encoding='utf-8')
 
 
-def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
-    """NOTICE.md and licence files. neural is the Visual C++ runtime version
-    copied for the neural model, or None when the runtime has none."""
+def write_notices(pins, runtime, target, kenlm_licenses, msvc_version=None, model_card=None):
+    """NOTICE.md and licence files. A runtime with the neural model passes
+    the Visual C++ runtime version copied for it and the model card's path."""
     notices = runtime / 'notices'
     notices.mkdir()
     shutil.copytree(kenlm_licenses, notices / 'kenlm')
@@ -297,17 +297,20 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
     model = pins['model']
     packages = pins['packages']
     rows = ''
-    if neural:
+    if msvc_version:
         details = pins['neural']
         versions = details['versions']
-        base = details['model']['base']
+        neural_model = details['model']
         words = details['words']
+        licences = notices / neural_model['name']
+        licences.mkdir()
+        shutil.copyfile(MODEL_LICENSE, licences / 'LICENSE')
+        shutil.copyfile(model_card, licences / MODEL_CARD)
         rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause; the libraries built into it keep their own licences, listed in its `*.dist-info` | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
-| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
-| {details['model']['name']} | | {details['model']['permission']} | {details['model']['source']}, {details['model']['download_urls'][-1]} |
-| {base['name']}, which {details['model']['name']} was fine-tuned from | | {base['licence']} | {base['url']} |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
 | {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
 """
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
@@ -384,15 +387,15 @@ def words(context):
 nice = words("Have a nice ")
 assert "day" in nice, nice
 # An earlier sentence changes the suggestions: alone, the second sentence
-# offers "drink" before "eat", and "gym" before "doctor".
+# offers "do" before "eat", "gym" before "hospital" and "bathroom" first.
 for earlier, sentence, word in (("I'm hungry. ", "Can I have something to ", "eat"),
-                                ("I feel sick. ", "I am going to the ", "doctor")):
+                                ("I feel sick. ", "I am going to the ", "hospital"),
+                                ("My tooth hurts. ", "I need to go to the ", "dentist")):
     alone, after = words(sentence), words(earlier + sentence)
     assert after[0] == word and alone[0] != word, (alone, after)
-eat = words("I'm hungry. Can I have something to ")
 known = dict(line.split("\\t") for line in (runtime / neural["words"]).read_text(encoding="utf-8").splitlines())
 assert {"day", "I", "John"} <= known.keys()
-print("neural smoke test:", nice, eat, len(known), "words")
+print("neural smoke test:", nice, after, len(known), "words")
 """
     run_script(runtime / layout(target)['python'], check, runtime)
 
@@ -620,17 +623,19 @@ def package(output, work, uv='uv', target=None):
             'numpy': pins['packages']['numpy']['version'],
         },
     }
+    model_source = None
     if lock:
         neural = pins['neural']
-        neural_model(neural['model'], work, model_dir / neural['model']['name'],
-                     runtime / layout(target)['python'])
+        model_source = neural_model(neural['model'], work, model_dir / neural['model']['name'],
+                                    runtime / layout(target)['python'])
         word_list(neural['words'], work, model_dir / neural['words']['name'])
         manifest['neural'] = {
             'model': f"model/{neural['model']['name']}",
             'words': f"model/{neural['words']['name']}",
         }
         manifest['versions'] |= neural['versions'] | {'msvc_runtime': msvc}
-    write_notices(pins, runtime, target, kenlm_licenses, neural=msvc)
+    write_notices(pins, runtime, target, kenlm_licenses, msvc_version=msvc,
+                  model_card=model_source / MODEL_CARD if model_source else None)
     (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
     if lock:
@@ -714,17 +719,6 @@ def install_msvc_runtime(runtime, names, folder):
     return '.'.join(map(str, versions.pop()))
 
 
-def safe_extract_zip(archive, destination):
-    """Extract a zip, refusing members that would land outside destination."""
-    destination = destination.resolve()
-    with zipfile.ZipFile(archive) as zf:
-        for member in zf.namelist():
-            target = (destination / member).resolve()
-            if destination != target and destination not in target.parents:
-                raise SystemExit(f'Unsafe path in {archive.name}: {member}')
-        zf.extractall(destination)
-
-
 # Converts the downloaded model, run with the runtime's interpreter so the
 # conversion uses the runtime's own pinned packages.
 CONVERT_MODEL = """
@@ -733,20 +727,32 @@ from transformers import AutoModelForCausalLM
 model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype=torch.bfloat16)
 model.save_pretrained(sys.argv[2], safe_serialization=True)
 """
-# The model folder's files besides the weights and configs that
-# save_pretrained writes.
-MODEL_TOKENIZER = ('tokenizer.json', 'tokenizer_config.json')
+# The tokenizer files, which go into the runtime unchanged beside the
+# weights and configs that save_pretrained writes.
+MODEL_TOKENIZER = ('tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'vocab.json',
+                   'merges.txt')
+# Kept with the model's licence in the notices.
+MODEL_CARD = 'README.md'
+# The licence of the neural model, stored here because its repository on
+# Hugging Face gives the licence only by name.
+MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
+
+
+def neural_model_files(model, work, attempts=3, delay=10.0):
+    """Download each of the neural model's pinned files, from our copy first."""
+    folder = work / f"neural-source-{model['name']}"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, pin in model['files'].items():
+        download([url.format(file=name) for url in model['download_urls']], folder / name, pin['sha256'],
+                 pin['bytes'], attempts=attempts, delay=delay)
+    return folder
 
 
 def neural_model(model, work, destination, python, attempts=3, delay=10.0):
     """Download the neural model, convert it to bf16 safetensors with its
-    tied output weights stored once, and check the weights' pinned hash."""
-    archive = download(model['download_urls'], work / f"{model['name']}.zip", model['zip_sha256'],
-                       model['zip_bytes'], attempts=attempts, delay=delay)
-    source = work / 'neural-source'
-    shutil.rmtree(source, ignore_errors=True)
-    safe_extract_zip(archive, source)
-    folder = source / model['name']
+    tied output weights stored once, and check the weights' pinned hash.
+    Returns the folder holding the downloaded files."""
+    folder = neural_model_files(model, work, attempts, delay)
     shutil.rmtree(destination, ignore_errors=True)
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
     run_script(python, CONVERT_MODEL, folder, destination, env=env)
@@ -755,6 +761,7 @@ def neural_model(model, work, destination, python, attempts=3, delay=10.0):
     weights = destination / 'model.safetensors'
     if sha256(weights) != model['safetensors_sha256']:
         raise SystemExit(f'The converted neural model does not match its pinned hash: {sha256(weights)}')
+    return folder
 
 
 def derive_words(arpa, destination, min_log10):
