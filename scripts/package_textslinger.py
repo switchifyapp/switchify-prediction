@@ -2,9 +2,10 @@
 """Build the TextSlinger runtime that Switchify PC bundles, for this host.
 
 The runtime is standalone CPython with numpy, KenLM and textslinger,
-plus the binary n-gram model. The Windows x64 runtime also has the neural
-model: CPU PyTorch and its packages, the Visual C++ runtime they need, the
-model converted to bf16 safetensors, and a word list. Every download is
+plus the binary n-gram model. The Windows x64 and Apple Silicon runtimes
+also have the neural model: CPU PyTorch and its packages, the model
+converted to bf16 safetensors, and a word list; on Windows also the Visual
+C++ runtime they need. Every download is
 checked against textslinger/runtime.json. Build tools: uv, git, a C++
 compiler (Visual Studio on Windows, which also supplies the C++ runtime).
 """
@@ -842,8 +843,8 @@ MODEL_CARD = 'README.md'
 # Hugging Face gives the licence only by name.
 MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
 # Licence texts the neural packages need that their wheels do not ship:
-# Intel's, for the MKL code PyTorch links in and the OpenMP runtime it
-# loads, and Apache-2.0, for the packages that ship none.
+# Apache-2.0, for the packages that ship none, and those of the code
+# compiled into sentencepiece.
 NEURAL_LICENSES = ('apache-2.0', 'sentencepiece')
 # Licence texts only the Windows neural runtime needs: PyTorch's Windows build
 # has Intel's code, where its macOS build uses LLVM's OpenMP instead.
