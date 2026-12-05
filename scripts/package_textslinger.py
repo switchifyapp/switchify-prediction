@@ -262,9 +262,15 @@ def clean(runtime, site):
     for info in site.glob('*.dist-info'):
         for name in ('direct_url.json', 'uv_cache.json', 'REQUESTED'):
             (info / name).unlink(missing_ok=True)
-    # PyTorch's C++ headers and build tools, for compiling extensions.
-    for name in ('torch/include', 'torch/bin', 'torch/share'):
+    # PyTorch's C++ headers and build tools, for compiling extensions. On
+    # macOS, importing torch needs its shared-memory manager from torch/bin.
+    for name in ('torch/include', 'torch/share'):
         shutil.rmtree(site / name, ignore_errors=True)
+    for path in list((site / 'torch/bin').glob('*')):
+        if path.name != TORCH_SHM_MANAGER:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    if (site / 'torch/bin').is_dir() and not any((site / 'torch/bin').iterdir()):
+        (site / 'torch/bin').rmdir()
     for path in list((site / 'torch/lib').rglob('*.h')):
         path.unlink()
     for path in sorted((site / 'torch/lib').glob('**/'), reverse=True):
@@ -842,6 +848,8 @@ NEURAL_LICENSES = ('apache-2.0', 'sentencepiece')
 # Licence texts only the Windows neural runtime needs: PyTorch's Windows build
 # has Intel's code, where its macOS build uses LLVM's OpenMP instead.
 WINDOWS_NEURAL_LICENSES = ('intel',)
+# PyTorch's shared-memory manager, which its import looks for on macOS.
+TORCH_SHM_MANAGER = 'torch_shm_manager'
 # Visual C++ runtime files that wheels bundle in their *.libs folders, under
 # names with a hash added.
 BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')

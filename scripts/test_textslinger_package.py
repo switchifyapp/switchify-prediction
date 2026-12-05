@@ -77,6 +77,28 @@ def touch(root, *paths):
         target.write_text('x')
 
 
+class Clean(unittest.TestCase):
+    def test_pytorch_keeps_only_what_importing_it_needs(self):
+        for bin_files, kept in ((['torch_shm_manager', 'protoc', 'protoc-3.21.12.0'], ['torch_shm_manager']),
+                                (['protoc.exe'], None)):
+            with tempfile.TemporaryDirectory() as directory:
+                runtime = Path(directory)
+                site = runtime / 'site'
+                touch(site, 'torch/__init__.py', 'torch/include/c10/x.h', 'torch/share/cmake/x.cmake',
+                      'torch/lib/libshm/socket.h', 'torch/lib/libc10.dylib',
+                      *(f'torch/bin/{name}' for name in bin_files))
+                pkg.clean(runtime, site)
+                self.assertFalse((site / 'torch/include').exists())
+                self.assertFalse((site / 'torch/share').exists())
+                self.assertFalse((site / 'torch/lib/libshm').exists())
+                self.assertTrue((site / 'torch/lib/libc10.dylib').is_file())
+                # macOS keeps the shared-memory manager; Windows has no torch/bin left.
+                if kept:
+                    self.assertEqual(sorted(p.name for p in (site / 'torch/bin').iterdir()), kept)
+                else:
+                    self.assertFalse((site / 'torch/bin').exists())
+
+
 class Trim(unittest.TestCase):
     def test_windows_keeps_the_interpreter_and_drops_unused_parts(self):
         with tempfile.TemporaryDirectory() as root:
