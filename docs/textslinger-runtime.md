@@ -43,7 +43,9 @@ the package wheels and KenLM source by SHA-256, the KenLM build tools, and the m
 The neural model's packages are pinned by hash in `textslinger/neural-<target>.txt`,
 generated from `textslinger/neural.in` with `uv pip compile` (see the file's header).
 The converted neural model and the derived word list are pinned by the hash of the
-build's output, so a change in the conversion fails the build.
+build's output, so a change in the conversion fails the build. The one input not
+pinned is the Visual C++ runtime, which comes from the build machine's Visual Studio:
+its version is recorded in `manifest.json` and `notices/NOTICE.md`.
 On Windows x64 or macOS, with uv, git, Python 3.10.12 or newer and a C++ compiler
 (Visual Studio C++ tools or Xcode command line tools):
 
@@ -64,7 +66,7 @@ needed. The script assembles the runtime. Before it writes
   blocked, and an earlier sentence changes its suggestions;
 - every native file depends only on libraries inside the runtime or ones the operating system provides.
 
-The second check reads Windows import tables, or the macOS load commands through
+The last check reads Windows import tables, or the macOS load commands through
 `otool`. It catches dependencies that the build machine happens to satisfy.
 Downloads are cached in `target/textslinger/`, and network errors are retried.
 

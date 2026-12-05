@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 import package_textslinger as pkg
@@ -221,7 +222,8 @@ class Neural(unittest.TestCase):
         names = {name for name, _ in entries}
         self.assertIn(('torch', self.pins['neural']['versions']['torch']), entries)
         self.assertIn(('transformers', self.pins['neural']['versions']['transformers']), entries)
-        self.assertFalse(names & set(self.pins['packages']))
+        # KenLM is built with MAX_ORDER=12; a PyPI wheel from the lock would replace it.
+        self.assertFalse(names & (set(self.pins['packages']) | {'kenlm'}))
         for block in re.split(r'\n(?=[a-z])', lock.split('\n', 6)[-1].strip()):
             self.assertRegex(block, r'--hash=sha256:[0-9a-f]{64}')
         inputs = [line for line in (pkg.ROOT / 'textslinger/neural.in').read_text().splitlines()
@@ -246,11 +248,38 @@ class Neural(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             arpa = Path(directory, 'w.arpa.gz')
             with gzip.open(arpa, 'wt', encoding='utf-8') as file:
-                file.write('\\data\\\nngram 1=6\n\n\\1-grams:\n-1.6\tI\n-9.0\trare\n-2.0\tcan\'t\n'
-                           '-3.0\twell-known\n-2.5\t2day\n-1.0\t<s>\n-2.9\tday\n\n\\end\\\n')
+                file.write('\\data\\\nngram 1=8\nngram 2=1\n\n\\1-grams:\n-1.6\tI\t-0.3\n-9.0\trare\n'
+                           '-2.0\tcan\'t\n-3.0\twell-known\n-2.5\t2day\n-1.0\t<s>\n-1.2\t\'\n-1.3\t\'\'\n'
+                           '-2.9\tday\n\n\\2-grams:\n-0.5\tthe day\n\n\\end\\\n')
             out = Path(directory, 'words.tsv')
             self.assertEqual(pkg.derive_words(arpa, out, -7.5), 3)
             self.assertEqual(out.read_text(encoding='utf-8'), "I\t-1.6\ncan't\t-2.0\nday\t-2.9\n")
+
+    def test_a_changed_word_list_stops_the_build(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as directory:
+            arpa = Path(directory, 'words.arpa.gz')
+            with gzip.open(arpa, 'wt', encoding='utf-8') as file:
+                file.write('\\1-grams:\n-1.6\tI\n')
+            words = {'download_urls': [arpa.as_uri()], 'gzip_sha256': pkg.sha256(arpa),
+                     'gzip_bytes': arpa.stat().st_size, 'min_log10': -7.5, 'sha256': '0' * 64}
+            with self.assertRaises(SystemExit):
+                pkg.word_list(words, Path(directory), Path(directory, 'words.tsv'))
+            words['sha256'] = pkg.sha256(Path(directory, 'words.tsv'))
+            pkg.word_list(words, Path(directory), Path(directory, 'words.tsv'))
+
+    def test_the_newest_visual_studio_runtime_is_chosen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for path in ('a/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT/msvcp140.dll',
+                         'b/VC/Redist/MSVC/14.50.35717/x64/Microsoft.VC145.CRT/msvcp140.dll',
+                         'b/VC/Redist/MSVC/v143/x64/Microsoft.VC143.CRT/msvcp140.dll'):
+                touch(directory, path)
+            newest = pkg.newest_msvc_runtime([Path(directory, 'a'), Path(directory, 'b')])
+            self.assertEqual(newest, Path(directory, 'b/VC/Redist/MSVC/14.50.35717/x64/Microsoft.VC145.CRT'))
+            with self.assertRaises(SystemExit):
+                pkg.newest_msvc_runtime([Path(directory, 'none')])
+            with unittest.mock.patch.dict(os.environ, {'SWITCHIFY_MSVC_CRT': directory}):
+                self.assertEqual(pkg.msvc_runtime_folder(), Path(directory))
 
     def test_file_versions_come_from_the_fixed_file_info(self):
         self.assertEqual(pkg.file_version(fixed_file_info((14, 44, 35211, 0))), (14, 44, 35211, 0))
@@ -264,7 +293,8 @@ class Neural(unittest.TestCase):
             (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 40, 0, 0)))
             for name in ('vcruntime140.dll', 'msvcp140.dll'):
                 (crt / name).write_bytes(fixed_file_info((14, 44, 0, 0)))
-            pkg.install_msvc_runtime(runtime, ['vcruntime140.dll', 'msvcp140.dll'], crt)
+            self.assertEqual(pkg.install_msvc_runtime(runtime, ['vcruntime140.dll', 'msvcp140.dll'], crt),
+                             '14.44.0.0')
             self.assertEqual(pkg.file_version((runtime / 'vcruntime140.dll').read_bytes()), (14, 44, 0, 0))
             self.assertTrue((runtime / 'msvcp140.dll').is_file())
             (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
@@ -272,6 +302,15 @@ class Neural(unittest.TestCase):
                 pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
             with self.assertRaises(SystemExit):
                 pkg.install_msvc_runtime(runtime, ['missing.dll'], crt)
+            # An unversioned copy cannot replace a versioned one, and every
+            # copied file must be the same version.
+            (crt / 'vcruntime140.dll').write_bytes(b'no version')
+            with self.assertRaises(SystemExit):
+                pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
+            (crt / 'msvcp140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
+            (crt / 'other.dll').write_bytes(fixed_file_info((14, 51, 0, 0)))
+            with self.assertRaises(SystemExit):
+                pkg.install_msvc_runtime(runtime, ['msvcp140.dll', 'other.dll'], crt)
 
     def test_a_zip_cannot_write_outside_its_folder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -288,14 +327,15 @@ class Neural(unittest.TestCase):
 
     def test_notices_list_the_neural_components_only_where_they_ship(self):
         with tempfile.TemporaryDirectory() as directory:
-            for neural, expected in ((True, True), (False, False)):
+            for neural, expected in (('14.44.35211.0', True), (None, False)):
                 runtime = Path(directory, str(neural))
                 licenses = Path(directory, 'kenlm')
                 licenses.mkdir(exist_ok=True)
                 runtime.mkdir()
                 pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, neural=neural)
                 notice = (runtime / 'notices/NOTICE.md').read_text()
-                for name in ('PyTorch', 'transformers', 'opt-125m-aac', 'words.tsv', 'Visual C++'):
+                for name in ('PyTorch', 'transformers', 'opt-125m-aac', 'OPT-125M by Meta', 'words.tsv',
+                             'CC BY 4.0', 'Visual C++', '14.44.35211.0'):
                     self.assertEqual(name in notice, expected, name)
 
 

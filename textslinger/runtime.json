@@ -90,7 +90,12 @@
       "zip_sha256": "68cf6bc4932e10d3e80a79d54983404d212991a758801202121c78852a03b316",
       "safetensors_sha256": "d5e43e5fab950ee3f3104f2a506f0311a0506085d2385260a83b911aeb838e00",
       "source": "Supplementary materials: Adapting Large Language Models for Character-based Augmentative and Alternative Communication, Zenodo record 24266154, by the TextSlinger authors",
-      "permission": "Redistributed in Switchify PC with the authors' permission."
+      "permission": "Redistributed in Switchify PC with the authors' permission.",
+      "base": {
+        "name": "OPT-125M by Meta",
+        "licence": "Meta's OPT licence, given with the model",
+        "url": "https://huggingface.co/facebook/opt-125m"
+      }
     },
     "words": {
       "name": "words.tsv",
@@ -101,9 +106,10 @@
       "gzip_bytes": 45056730,
       "gzip_sha256": "86a7bcbd9421477ebe2699074d460715affd3dec6ce0951b71173211eaed3b7a",
       "min_log10": -7.5,
-      "sha256": "ad1e714bb68a85ccdb4798535d2a2f78cab7d30353b02a31988d1bf8cd1b8a4f",
+      "sha256": "04b61901cd1682ee3d1f2d529de77ede6c5ecb821bb9db87688e0498a6b12478",
       "source": "mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa, Zenodo record 24264594, by the TextSlinger authors",
-      "permission": "Derived from the authors' word unigram model, redistributed with their permission."
+      "licence": "CC BY 4.0, by Keith Vertanen",
+      "changes": "Filtered to words spelled with letters and apostrophes, at least 10^-7.5 likely, with their log10 frequencies"
     }
   }
 }

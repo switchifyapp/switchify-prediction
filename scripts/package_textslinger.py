@@ -261,6 +261,11 @@ def clean(runtime, site):
     # PyTorch's C++ headers and build tools, for compiling extensions.
     for name in ('torch/include', 'torch/bin', 'torch/share'):
         shutil.rmtree(site / name, ignore_errors=True)
+    for path in list((site / 'torch/lib').rglob('*.h')):
+        path.unlink()
+    for path in sorted((site / 'torch/lib').glob('**/'), reverse=True):
+        if path != site / 'torch/lib' and not any(path.iterdir()):
+            path.rmdir()
     for path in list(site.rglob('*.pdb')):
         path.unlink()
     for path in sorted(runtime.rglob('__pycache__'), reverse=True):
@@ -282,7 +287,9 @@ def prune_record(record, site):
     record.write_text(output.getvalue(), encoding='utf-8')
 
 
-def write_notices(pins, runtime, target, kenlm_licenses, neural=False):
+def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
+    """NOTICE.md and licence files. neural is the Visual C++ runtime version
+    copied for the neural model, or None when the runtime has none."""
     notices = runtime / 'notices'
     notices.mkdir()
     shutil.copytree(kenlm_licenses, notices / 'kenlm')
@@ -293,12 +300,15 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=False):
     if neural:
         details = pins['neural']
         versions = details['versions']
+        base = details['model']['base']
+        words = details['words']
         rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause; the libraries built into it keep their own licences, listed in its `*.dist-info` | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
-| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | {details['model']['name']} | | {details['model']['permission']} | {details['model']['source']}, {details['model']['download_urls'][-1]} |
-| {details['words']['name']} | | {details['words']['permission']} | {details['words']['source']}, {details['words']['download_urls'][-1]} |
+| {base['name']}, which {details['model']['name']} was fine-tuned from | | {base['licence']} | {base['url']} |
+| {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
 """
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
 
@@ -319,6 +329,14 @@ source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
 
 
+def run_script(python, source, *args, env=None):
+    """Run Python source with python in isolated mode, from a temporary file."""
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / 'script.py'
+        script.write_text(source)
+        run([python, '-I', script, *args], env=env)
+
+
 def smoke_test(runtime, target, pins):
     """The runtime must predict with the model and never import PyTorch."""
     check = """
@@ -337,14 +355,11 @@ assert "I" in cased, cased
 assert not any(name.split(".")[0] == "torch" for name in sys.modules), "torch was imported"
 print("smoke test:", words, cased)
 """
-    with tempfile.TemporaryDirectory() as directory:
-        script = Path(directory) / 'check.py'
-        script.write_text(check)
-        run([runtime / layout(target)['python'], '-I', script,
-             runtime / 'model' / pins['model']['name'], pins['model']['alphabet']])
+    run_script(runtime / layout(target)['python'], check,
+               runtime / 'model' / pins['model']['name'], pins['model']['alphabet'])
 
 
-def neural_smoke_test(runtime, target, manifest):
+def neural_smoke_test(runtime, target):
     """The neural model must load and predict from the runtime alone, with
     the network blocked, and use the whole context."""
     check = """
@@ -368,17 +383,18 @@ def words(context):
         word_ending_characters=(" ",), predict_lower=False, nbest=5).top(5)]
 nice = words("Have a nice ")
 assert "day" in nice, nice
-# An earlier sentence changes the suggestions.
+# An earlier sentence changes the suggestions: alone, the second sentence
+# offers "drink" before "eat", and "gym" before "doctor".
+for earlier, sentence, word in (("I'm hungry. ", "Can I have something to ", "eat"),
+                                ("I feel sick. ", "I am going to the ", "doctor")):
+    alone, after = words(sentence), words(earlier + sentence)
+    assert after[0] == word and alone[0] != word, (alone, after)
 eat = words("I'm hungry. Can I have something to ")
-assert "eat" in eat, eat
 known = dict(line.split("\\t") for line in (runtime / neural["words"]).read_text(encoding="utf-8").splitlines())
 assert {"day", "I", "John"} <= known.keys()
 print("neural smoke test:", nice, eat, len(known), "words")
 """
-    with tempfile.TemporaryDirectory() as directory:
-        script = Path(directory) / 'check.py'
-        script.write_text(check)
-        run([runtime / layout(target)['python'], '-I', script, runtime])
+    run_script(runtime / layout(target)['python'], check, runtime)
 
 
 # DLLs every supported Windows provides (msvcrt.dll is the system C runtime,
@@ -394,7 +410,9 @@ WINDOWS_SYSTEM_DLLS = {
     'ws2_32.dll',
 }
 # Folders a package adds to the DLL search path with os.add_dll_directory
-# when it is imported, relative to site-packages.
+# when it is imported, relative to site-packages. Like a wheel's *.libs
+# folder, they count for every file, though only once the package that adds
+# them is imported.
 ADDED_DLL_DIRECTORIES = ('torch/lib',)
 
 
@@ -578,10 +596,11 @@ def package(output, work, uv='uv', target=None):
          '--target', site, '-r', reqs])
     run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--target', site, kenlm_wheel])
     lock = neural_requirements(pins, target)
+    msvc = None
     if lock:
         run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
              '--target', site, '-r', lock])
-        install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
+        msvc = install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
     clean(runtime, site)
 
     model = pins['model']
@@ -610,12 +629,12 @@ def package(output, work, uv='uv', target=None):
             'model': f"model/{neural['model']['name']}",
             'words': f"model/{neural['words']['name']}",
         }
-        manifest['versions'] |= neural['versions']
-    write_notices(pins, runtime, target, kenlm_licenses, neural=bool(lock))
+        manifest['versions'] |= neural['versions'] | {'msvc_runtime': msvc}
+    write_notices(pins, runtime, target, kenlm_licenses, neural=msvc)
     (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
     if lock:
-        neural_smoke_test(runtime, target, manifest)
+        neural_smoke_test(runtime, target)
     clean(runtime, site)
     check_native_dependencies(runtime, target)
 
@@ -647,11 +666,19 @@ def msvc_runtime_folder():
         return Path(folder)
     vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
                    'Microsoft Visual Studio/Installer/vswhere.exe')
+    if not vswhere.is_file():
+        raise SystemExit('vswhere.exe was not found; install Visual Studio with the C++ tools')
     installations = subprocess.run(
         [str(vswhere), '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-         '-property', 'installationPath'], check=True, capture_output=True, text=True).stdout.splitlines()
+         '-property', 'installationPath', '-utf8'], check=True, capture_output=True,
+        encoding='utf-8').stdout.splitlines()
+    return newest_msvc_runtime(Path(installation) for installation in installations)
+
+
+def newest_msvc_runtime(installations):
+    """The newest x64 C++ runtime folder in the Visual Studio installations."""
     folders = [folder for installation in installations
-               for folder in Path(installation).glob('VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT')]
+               for folder in installation.glob('VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT')]
     if not folders:
         raise SystemExit('No Visual C++ runtime to redistribute; install the Visual Studio C++ tools')
 
@@ -666,8 +693,10 @@ def install_msvc_runtime(runtime, names, folder):
     PyTorch's DLLs need parts of it that its wheel does not ship. They are
     loaded once per process by name, so the interpreter's own copies are
     replaced too, keeping every part the same version. A copy older than the
-    interpreter's would break it, so that stops the build.
+    interpreter's would break it, so that stops the build. Returns the copied
+    version, as major.minor.build.revision, for the notices and manifest.
     """
+    versions = set()
     for name in names:
         source = folder / name
         if not source.is_file():
@@ -678,7 +707,11 @@ def install_msvc_runtime(runtime, names, folder):
             new = file_version(source.read_bytes())
             if old and (not new or new < old):
                 raise SystemExit(f'{source} is older than the runtime\'s {name}')
+        versions.add(file_version(source.read_bytes()))
         shutil.copyfile(source, existing)
+    if len(versions) != 1 or None in versions:
+        raise SystemExit(f'The Visual C++ runtime in {folder} is not one versioned set')
+    return '.'.join(map(str, versions.pop()))
 
 
 def safe_extract_zip(archive, destination):
@@ -716,10 +749,7 @@ def neural_model(model, work, destination, python, attempts=3, delay=10.0):
     folder = source / model['name']
     shutil.rmtree(destination, ignore_errors=True)
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
-    with tempfile.TemporaryDirectory() as directory:
-        script = Path(directory) / 'convert.py'
-        script.write_text(CONVERT_MODEL)
-        run([python, '-I', script, folder, destination], env=env)
+    run_script(python, CONVERT_MODEL, folder, destination, env=env)
     for name in MODEL_TOKENIZER:
         shutil.copyfile(folder / name, destination / name)
     weights = destination / 'model.safetensors'
@@ -732,7 +762,8 @@ def derive_words(arpa, destination, min_log10):
     model at least min_log10 likely and spelled with letters and apostrophes,
     in the model's order."""
     import re
-    spelled = re.compile(r"[A-Za-z']+")
+    # At least one letter: the model also has bare apostrophes.
+    spelled = re.compile(r"[A-Za-z']*[A-Za-z][A-Za-z']*")
     count = 0
     with gzip.open(arpa, 'rt', encoding='utf-8') as source, \
             open(destination, 'w', encoding='utf-8', newline='\n') as target:
