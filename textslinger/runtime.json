@@ -64,5 +64,46 @@
     "alphabet": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ' ",
     "source": "Language Models for Augmentative and Alternative Communication (AAC), OSF project ajm7t, by the TextSlinger authors",
     "permission": "Redistributed in Switchify PC with the authors' permission."
+  },
+  "neural": {
+    "requirements": {
+      "x86_64-pc-windows-msvc": "textslinger/neural-x86_64-pc-windows-msvc.txt"
+    },
+    "versions": {
+      "torch": "2.15.0",
+      "transformers": "5.26.0"
+    },
+    "msvc_runtime": [
+      "msvcp140.dll",
+      "msvcp140_atomic_wait.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll",
+      "vcruntime140_threads.dll"
+    ],
+    "model": {
+      "name": "opt-125m-aac",
+      "download_urls": [
+        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-3/opt-125m-aac.zip",
+        "https://zenodo.org/api/records/24266154/files/opt-125m-aac.zip/content"
+      ],
+      "zip_bytes": 462086361,
+      "zip_sha256": "68cf6bc4932e10d3e80a79d54983404d212991a758801202121c78852a03b316",
+      "safetensors_sha256": "d5e43e5fab950ee3f3104f2a506f0311a0506085d2385260a83b911aeb838e00",
+      "source": "Supplementary materials: Adapting Large Language Models for Character-based Augmentative and Alternative Communication, Zenodo record 24266154, by the TextSlinger authors",
+      "permission": "Redistributed in Switchify PC with the authors' permission."
+    },
+    "words": {
+      "name": "words.tsv",
+      "download_urls": [
+        "https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-3/mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa.gz",
+        "https://zenodo.org/api/records/24264594/files/mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa.gz/content"
+      ],
+      "gzip_bytes": 45056730,
+      "gzip_sha256": "86a7bcbd9421477ebe2699074d460715affd3dec6ce0951b71173211eaed3b7a",
+      "min_log10": -7.5,
+      "sha256": "ad1e714bb68a85ccdb4798535d2a2f78cab7d30353b02a31988d1bf8cd1b8a4f",
+      "source": "mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa, Zenodo record 24264594, by the TextSlinger authors",
+      "permission": "Derived from the authors' word unigram model, redistributed with their permission."
+    }
   }
 }

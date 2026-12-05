@@ -172,6 +172,20 @@ Load command 4
             # DLLs/ is not searched for an extension in site-packages.
             self.assertEqual(pkg.disallowed_windows(['libcrypto-1_1-x64.dll'], other), ['libcrypto-1_1-x64.dll'])
 
+    def test_pytorch_finds_its_lib_folder_and_the_shared_cpp_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            touch(runtime, 'python312.dll', 'msvcp140.dll', 'Lib/site-packages/torch/_C.pyd',
+                  'Lib/site-packages/torch/lib/torch_python.dll', 'Lib/site-packages/torch/lib/c10.dll',
+                  'Lib/site-packages/other/lib/stray.dll', 'Lib/site-packages/x.pyd')
+            files = [p for p in runtime.rglob('*') if p.is_file()]
+            search = pkg.windows_search_sets(files, runtime)
+            torch = search[runtime / 'Lib/site-packages/torch/_C.pyd']
+            self.assertEqual(pkg.disallowed_windows(['torch_python.dll', 'msvcp140.dll', 'pdh.dll'], torch), [])
+            # Only PyTorch's own lib folder is added, not any folder named lib.
+            other = search[runtime / 'Lib/site-packages/x.pyd']
+            self.assertEqual(pkg.disallowed_windows(['stray.dll'], other), ['stray.dll'])
+
     @unittest.skipUnless(os.name == 'nt', 'reads a Windows executable')
     def test_reads_the_imports_of_a_real_windows_executable(self):
         import sys
@@ -180,6 +194,109 @@ Load command 4
 
     def test_non_pe_files_have_no_imports(self):
         self.assertEqual(pkg.pe_imports(b'not a program'), [])
+
+
+def fixed_file_info(version):
+    """Bytes holding a VS_FIXEDFILEINFO for version, as a PE resource has."""
+    import struct
+    major, minor, build, revision = version
+    return (b'padding' + struct.pack('<IIII', 0xFEEF04BD, 0x10000, (major << 16) | minor, (build << 16) | revision)
+            + b'\0' * 36)
+
+
+class Neural(unittest.TestCase):
+    def setUp(self):
+        self.pins = json.loads(pkg.PINS.read_text())
+
+    def test_only_windows_x64_has_a_neural_model(self):
+        lock = pkg.neural_requirements(self.pins, 'x86_64-pc-windows-msvc')
+        self.assertTrue(lock.is_file())
+        for target in ('aarch64-apple-darwin', 'x86_64-apple-darwin'):
+            self.assertIsNone(pkg.neural_requirements(self.pins, target))
+
+    def test_the_lock_is_hash_pinned_and_leaves_runtime_json_packages_to_it(self):
+        lock = pkg.neural_requirements(self.pins, 'x86_64-pc-windows-msvc').read_text()
+        import re
+        entries = re.findall(r'^([a-z0-9_.-]+)==([^ ]+) \\$', lock, re.M)
+        names = {name for name, _ in entries}
+        self.assertIn(('torch', self.pins['neural']['versions']['torch']), entries)
+        self.assertIn(('transformers', self.pins['neural']['versions']['transformers']), entries)
+        self.assertFalse(names & set(self.pins['packages']))
+        for block in re.split(r'\n(?=[a-z])', lock.split('\n', 6)[-1].strip()):
+            self.assertRegex(block, r'--hash=sha256:[0-9a-f]{64}')
+        inputs = [line for line in (pkg.ROOT / 'textslinger/neural.in').read_text().splitlines()
+                  if line and not line.startswith('#')]
+        for name in ('textslinger', 'numpy'):
+            self.assertIn(f"=={self.pins['packages'][name]['version']}",
+                          next(line for line in inputs if line.startswith(name)))
+
+    def test_neural_sources_come_from_our_copy_first_and_are_hash_pinned(self):
+        neural = self.pins['neural']
+        for source in (neural['model'], neural['words']):
+            self.assertTrue(source['download_urls'][0].startswith(
+                'https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-'))
+            self.assertTrue(source['download_urls'][-1].startswith('https://zenodo.org/'))
+        for digest in (neural['model']['zip_sha256'], neural['model']['safetensors_sha256'],
+                       neural['words']['gzip_sha256'], neural['words']['sha256']):
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            self.assertNotEqual(digest, '0' * 64)
+
+    def test_word_list_keeps_likely_spelled_words_in_model_order(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as directory:
+            arpa = Path(directory, 'w.arpa.gz')
+            with gzip.open(arpa, 'wt', encoding='utf-8') as file:
+                file.write('\\data\\\nngram 1=6\n\n\\1-grams:\n-1.6\tI\n-9.0\trare\n-2.0\tcan\'t\n'
+                           '-3.0\twell-known\n-2.5\t2day\n-1.0\t<s>\n-2.9\tday\n\n\\end\\\n')
+            out = Path(directory, 'words.tsv')
+            self.assertEqual(pkg.derive_words(arpa, out, -7.5), 3)
+            self.assertEqual(out.read_text(encoding='utf-8'), "I\t-1.6\ncan't\t-2.0\nday\t-2.9\n")
+
+    def test_file_versions_come_from_the_fixed_file_info(self):
+        self.assertEqual(pkg.file_version(fixed_file_info((14, 44, 35211, 0))), (14, 44, 35211, 0))
+        self.assertIsNone(pkg.file_version(b'no version here'))
+
+    def test_the_cpp_runtime_is_copied_as_one_set_never_older(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime, crt = Path(directory, 'runtime'), Path(directory, 'crt')
+            runtime.mkdir()
+            crt.mkdir()
+            (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 40, 0, 0)))
+            for name in ('vcruntime140.dll', 'msvcp140.dll'):
+                (crt / name).write_bytes(fixed_file_info((14, 44, 0, 0)))
+            pkg.install_msvc_runtime(runtime, ['vcruntime140.dll', 'msvcp140.dll'], crt)
+            self.assertEqual(pkg.file_version((runtime / 'vcruntime140.dll').read_bytes()), (14, 44, 0, 0))
+            self.assertTrue((runtime / 'msvcp140.dll').is_file())
+            (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
+            with self.assertRaises(SystemExit):
+                pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
+            with self.assertRaises(SystemExit):
+                pkg.install_msvc_runtime(runtime, ['missing.dll'], crt)
+
+    def test_a_zip_cannot_write_outside_its_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory, 'm.zip')
+            with zipfile.ZipFile(archive, 'w') as zf:
+                zf.writestr('model/config.json', '{}')
+            pkg.safe_extract_zip(archive, Path(directory, 'out'))
+            self.assertTrue(Path(directory, 'out/model/config.json').is_file())
+            with zipfile.ZipFile(archive, 'w') as zf:
+                zf.writestr('../escape.txt', 'x')
+            with self.assertRaises(SystemExit):
+                pkg.safe_extract_zip(archive, Path(directory, 'out'))
+            self.assertFalse(Path(directory, 'escape.txt').exists())
+
+    def test_notices_list_the_neural_components_only_where_they_ship(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for neural, expected in ((True, True), (False, False)):
+                runtime = Path(directory, str(neural))
+                licenses = Path(directory, 'kenlm')
+                licenses.mkdir(exist_ok=True)
+                runtime.mkdir()
+                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, neural=neural)
+                notice = (runtime / 'notices/NOTICE.md').read_text()
+                for name in ('PyTorch', 'transformers', 'opt-125m-aac', 'words.tsv', 'Visual C++'):
+                    self.assertEqual(name in notice, expected, name)
 
 
 class Record(unittest.TestCase):

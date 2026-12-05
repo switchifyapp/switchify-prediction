@@ -2,8 +2,11 @@
 """Build the TextSlinger runtime that Switchify PC bundles, for this host.
 
 The runtime is standalone CPython with numpy, KenLM and textslinger,
-plus the binary n-gram model. Every download is checked against
-textslinger/runtime.json. Build tools: uv, git, a C++ compiler.
+plus the binary n-gram model. The Windows x64 runtime also has the neural
+model: CPU PyTorch and its packages, the Visual C++ runtime they need, the
+model converted to bf16 safetensors, and a word list. Every download is
+checked against textslinger/runtime.json. Build tools: uv, git, a C++
+compiler (Visual Studio on Windows, which also supplies the C++ runtime).
 """
 import argparse
 import gzip
@@ -53,6 +56,13 @@ def layout(target):
         return {'python': 'python.exe', 'stdlib': 'Lib', 'site': 'Lib/site-packages'}
     return {'python': f'bin/python{PYTHON}', 'stdlib': f'lib/python{PYTHON}',
             'site': f'lib/python{PYTHON}/site-packages'}
+
+
+def neural_requirements(pins, target):
+    """The hash-pinned lock of the neural model's packages for target, or None
+    when target's runtime has no neural model."""
+    lock = pins['neural']['requirements'].get(target)
+    return ROOT / lock if lock else None
 
 
 def requirements(pins, target):
@@ -248,6 +258,11 @@ def clean(runtime, site):
     for info in site.glob('*.dist-info'):
         for name in ('direct_url.json', 'uv_cache.json', 'REQUESTED'):
             (info / name).unlink(missing_ok=True)
+    # PyTorch's C++ headers and build tools, for compiling extensions.
+    for name in ('torch/include', 'torch/bin', 'torch/share'):
+        shutil.rmtree(site / name, ignore_errors=True)
+    for path in list(site.rglob('*.pdb')):
+        path.unlink()
     for path in sorted(runtime.rglob('__pycache__'), reverse=True):
         shutil.rmtree(path, ignore_errors=True)
     for info in site.glob('*.dist-info'):
@@ -267,13 +282,24 @@ def prune_record(record, site):
     record.write_text(output.getvalue(), encoding='utf-8')
 
 
-def write_notices(pins, runtime, target, kenlm_licenses):
+def write_notices(pins, runtime, target, kenlm_licenses, neural=False):
     notices = runtime / 'notices'
     notices.mkdir()
     shutil.copytree(kenlm_licenses, notices / 'kenlm')
     shutil.copytree(PYTHON_LICENSES, notices / 'python')
     model = pins['model']
     packages = pins['packages']
+    rows = ''
+    if neural:
+        details = pins['neural']
+        versions = details['versions']
+        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause; the libraries built into it keep their own licences, listed in its `*.dist-info` | https://pytorch.org |
+| transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
+| The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| {details['model']['name']} | | {details['model']['permission']} | {details['model']['source']}, {details['model']['download_urls'][-1]} |
+| {details['words']['name']} | | {details['words']['permission']} | {details['words']['source']}, {details['words']['download_urls'][-1]} |
+"""
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
 
 Built from switchify-prediction for Switchify PC. Licence texts for the Python
@@ -286,7 +312,7 @@ packages are in their `*.dist-info` folders under `{layout(target)['site']}`.
 | numpy | {packages['numpy']['version']} | BSD-3-Clause and bundled licences | https://pypi.org/project/numpy/ |
 | KenLM | {pins['kenlm']['version']} | LGPL-2.1-or-later; bundled double-conversion (BSD-3-Clause), string_piece (BSD-3-Clause) and integer_to_string (MIT) notices are in `kenlm/`; murmur_hash is public domain | {pins['kenlm']['url']} |
 | {model['name']} | | {model['permission']} | {model['source']}, {model['url']} |
-
+{rows}
 KenLM is built from the unmodified source above with `MAX_ORDER={pins['kenlm']['max_order']}`, as the
 separate `kenlm` Python extension module, which you may replace with your own build. That
 source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
@@ -318,17 +344,58 @@ print("smoke test:", words, cased)
              runtime / 'model' / pins['model']['name'], pins['model']['alphabet']])
 
 
+def neural_smoke_test(runtime, target, manifest):
+    """The neural model must load and predict from the runtime alone, with
+    the network blocked, and use the whole context."""
+    check = """
+import json, os, socket, sys
+from pathlib import Path
+def offline(*args, **kwargs):
+    raise OSError("network blocked by the smoke test")
+socket.socket.connect = offline
+socket.create_connection = offline
+socket.getaddrinfo = offline
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+from textslinger import CausalSubwordLanguageModel, Device, Precision
+runtime = Path(sys.argv[1])
+neural = json.loads((runtime / "manifest.json").read_text())["neural"]
+model = CausalSubwordLanguageModel(lang_model_name=str(runtime / neural["model"]),
+                                   device=Device.CPU, precision=Precision.BF16)
+def words(context):
+    return [w.word for w in model.predict_words(left_context=context,
+        word_spelling_characters=tuple("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'"),
+        word_ending_characters=(" ",), predict_lower=False, nbest=5).top(5)]
+nice = words("Have a nice ")
+assert "day" in nice, nice
+# An earlier sentence changes the suggestions.
+eat = words("I'm hungry. Can I have something to ")
+assert "eat" in eat, eat
+known = dict(line.split("\\t") for line in (runtime / neural["words"]).read_text(encoding="utf-8").splitlines())
+assert {"day", "I", "John"} <= known.keys()
+print("neural smoke test:", nice, eat, len(known), "words")
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / 'check.py'
+        script.write_text(check)
+        run([runtime / layout(target)['python'], '-I', script, runtime])
+
+
 # DLLs every supported Windows provides (msvcrt.dll is the system C runtime,
 # not a redistributable). Anything else must ship in the runtime.
 WINDOWS_SYSTEM_DLLS = {
-    'advapi32.dll', 'bcrypt.dll', 'cabinet.dll', 'comctl32.dll', 'comdlg32.dll', 'crypt32.dll',
-    'dbghelp.dll', 'gdi32.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msi.dll',
-    'msvcrt.dll', 'mswsock.dll', 'normaliz.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
+    'advapi32.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'cabinet.dll', 'combase.dll',
+    'comctl32.dll', 'comdlg32.dll', 'crypt32.dll', 'dbghelp.dll', 'gdi32.dll', 'imagehlp.dll',
+    'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msi.dll', 'msvcrt.dll', 'mswsock.dll',
+    'normaliz.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'pdh.dll', 'powrprof.dll',
     'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll',
     'shlwapi.dll', 'sspicli.dll',
     'user32.dll', 'userenv.dll', 'version.dll', 'winhttp.dll', 'winmm.dll', 'wintrust.dll',
     'ws2_32.dll',
 }
+# Folders a package adds to the DLL search path with os.add_dll_directory
+# when it is imported, relative to site-packages.
+ADDED_DLL_DIRECTORIES = ('torch/lib',)
 
 
 def pe_imports(data):
@@ -375,14 +442,17 @@ def windows_search_sets(files, runtime):
     """For each file, the DLL names the loader can find for it in the runtime.
 
     Python loads extensions searching their own folder and the interpreter's;
-    wheels add their *.libs folder with os.add_dll_directory.
+    wheels add their *.libs folder, and PyTorch its lib folder, with
+    os.add_dll_directory.
     """
     names = {}
     for path in files:
         names.setdefault(path.parent, set()).add(path.name.lower())
     shared = set(names.get(runtime, set()))
     for folder, contents in names.items():
-        if folder.name.endswith('.libs'):
+        added = any(folder.as_posix().endswith('/site-packages/' + name)
+                    for name in ADDED_DLL_DIRECTORIES)
+        if folder.name.endswith('.libs') or added:
             shared |= contents
     return {path: shared | names[path.parent] for path in files}
 
@@ -507,14 +577,18 @@ def package(output, work, uv='uv', target=None):
     run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
          '--target', site, '-r', reqs])
     run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--target', site, kenlm_wheel])
+    lock = neural_requirements(pins, target)
+    if lock:
+        run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
+             '--target', site, '-r', lock])
+        install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
     clean(runtime, site)
 
     model = pins['model']
     model_dir = runtime / 'model'
     model_dir.mkdir()
     fetch_model(model, work, model_dir / model['name'])
-    write_notices(pins, runtime, target, kenlm_licenses)
-    (runtime / 'manifest.json').write_text(json.dumps({
+    manifest = {
         'format_version': 1,
         'target': target,
         'python': layout(target)['python'],
@@ -526,8 +600,22 @@ def package(output, work, uv='uv', target=None):
             'kenlm': pins['kenlm']['version'],
             'numpy': pins['packages']['numpy']['version'],
         },
-    }, indent=2) + '\n')
+    }
+    if lock:
+        neural = pins['neural']
+        neural_model(neural['model'], work, model_dir / neural['model']['name'],
+                     runtime / layout(target)['python'])
+        word_list(neural['words'], work, model_dir / neural['words']['name'])
+        manifest['neural'] = {
+            'model': f"model/{neural['model']['name']}",
+            'words': f"model/{neural['words']['name']}",
+        }
+        manifest['versions'] |= neural['versions']
+    write_notices(pins, runtime, target, kenlm_licenses, neural=bool(lock))
+    (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
+    if lock:
+        neural_smoke_test(runtime, target, manifest)
     clean(runtime, site)
     check_native_dependencies(runtime, target)
 
@@ -537,6 +625,140 @@ def package(output, work, uv='uv', target=None):
     (output / f'{name}.sha256').write_text(f'{sha256(zipped)}  {name}\n')
     print(f'{zipped} ({zipped.stat().st_size / 1e6:.1f} MB)')
     return zipped
+
+
+def file_version(data):
+    """The (major, minor, build, revision) file version of a PE file's
+    VS_FIXEDFILEINFO, or None when it has none."""
+    import struct
+    at = data.find(b'\xbd\x04\xef\xfe')
+    if at < 0 or len(data) < at + 16:
+        return None
+    high, low = struct.unpack_from('<II', data, at + 8)
+    return high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF
+
+
+def msvc_runtime_folder():
+    """Visual Studio's newest x64 C++ runtime folder for redistribution.
+
+    SWITCHIFY_MSVC_CRT may name the folder instead.
+    """
+    if folder := os.environ.get('SWITCHIFY_MSVC_CRT'):
+        return Path(folder)
+    vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
+                   'Microsoft Visual Studio/Installer/vswhere.exe')
+    installations = subprocess.run(
+        [str(vswhere), '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+         '-property', 'installationPath'], check=True, capture_output=True, text=True).stdout.splitlines()
+    folders = [folder for installation in installations
+               for folder in Path(installation).glob('VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT')]
+    if not folders:
+        raise SystemExit('No Visual C++ runtime to redistribute; install the Visual Studio C++ tools')
+
+    def version(folder):
+        return tuple(int(part) for part in folder.parent.parent.name.split('.') if part.isdigit())
+    return max(folders, key=version)
+
+
+def install_msvc_runtime(runtime, names, folder):
+    """Copy one matching set of the Visual C++ runtime beside the interpreter.
+
+    PyTorch's DLLs need parts of it that its wheel does not ship. They are
+    loaded once per process by name, so the interpreter's own copies are
+    replaced too, keeping every part the same version. A copy older than the
+    interpreter's would break it, so that stops the build.
+    """
+    for name in names:
+        source = folder / name
+        if not source.is_file():
+            raise SystemExit(f'{name} is missing from {folder}')
+        existing = runtime / name
+        if existing.exists():
+            old = file_version(existing.read_bytes())
+            new = file_version(source.read_bytes())
+            if old and (not new or new < old):
+                raise SystemExit(f'{source} is older than the runtime\'s {name}')
+        shutil.copyfile(source, existing)
+
+
+def safe_extract_zip(archive, destination):
+    """Extract a zip, refusing members that would land outside destination."""
+    destination = destination.resolve()
+    with zipfile.ZipFile(archive) as zf:
+        for member in zf.namelist():
+            target = (destination / member).resolve()
+            if destination != target and destination not in target.parents:
+                raise SystemExit(f'Unsafe path in {archive.name}: {member}')
+        zf.extractall(destination)
+
+
+# Converts the downloaded model, run with the runtime's interpreter so the
+# conversion uses the runtime's own pinned packages.
+CONVERT_MODEL = """
+import sys, torch
+from transformers import AutoModelForCausalLM
+model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype=torch.bfloat16)
+model.save_pretrained(sys.argv[2], safe_serialization=True)
+"""
+# The model folder's files besides the weights and configs that
+# save_pretrained writes.
+MODEL_TOKENIZER = ('tokenizer.json', 'tokenizer_config.json')
+
+
+def neural_model(model, work, destination, python, attempts=3, delay=10.0):
+    """Download the neural model, convert it to bf16 safetensors with its
+    tied output weights stored once, and check the weights' pinned hash."""
+    archive = download(model['download_urls'], work / f"{model['name']}.zip", model['zip_sha256'],
+                       model['zip_bytes'], attempts=attempts, delay=delay)
+    source = work / 'neural-source'
+    shutil.rmtree(source, ignore_errors=True)
+    safe_extract_zip(archive, source)
+    folder = source / model['name']
+    shutil.rmtree(destination, ignore_errors=True)
+    env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / 'convert.py'
+        script.write_text(CONVERT_MODEL)
+        run([python, '-I', script, folder, destination], env=env)
+    for name in MODEL_TOKENIZER:
+        shutil.copyfile(folder / name, destination / name)
+    weights = destination / 'model.safetensors'
+    if sha256(weights) != model['safetensors_sha256']:
+        raise SystemExit(f'The converted neural model does not match its pinned hash: {sha256(weights)}')
+
+
+def derive_words(arpa, destination, min_log10):
+    """Write "word<TAB>log10 frequency" for each word of the gzip ARPA unigram
+    model at least min_log10 likely and spelled with letters and apostrophes,
+    in the model's order."""
+    import re
+    spelled = re.compile(r"[A-Za-z']+")
+    count = 0
+    with gzip.open(arpa, 'rt', encoding='utf-8') as source, \
+            open(destination, 'w', encoding='utf-8', newline='\n') as target:
+        unigrams = False
+        for line in source:
+            line = line.rstrip('\n')
+            if line.startswith('\\'):
+                unigrams = line == '\\1-grams:'
+                continue
+            fields = line.split('\t')
+            if not unigrams or len(fields) < 2:
+                continue
+            if float(fields[0]) >= min_log10 and spelled.fullmatch(fields[1]):
+                target.write(f'{fields[1]}\t{fields[0]}\n')
+                count += 1
+    return count
+
+
+def word_list(words, work, destination, attempts=3, delay=10.0):
+    """Download the word unigram model, derive the word list from it and check
+    the list's pinned hash."""
+    arpa = download(words['download_urls'], work / 'words.arpa.gz', words['gzip_sha256'],
+                    words['gzip_bytes'], attempts=attempts, delay=delay)
+    derive_words(arpa, destination, words['min_log10'])
+    if sha256(destination) != words['sha256']:
+        raise SystemExit(f'The derived word list does not match its pinned hash: {sha256(destination)}')
 
 
 def fetch_model(model, work, destination, attempts=3, delay=10.0):
