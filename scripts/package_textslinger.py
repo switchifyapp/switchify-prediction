@@ -21,6 +21,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import typing
 import urllib.request
 import zipfile
 
@@ -287,9 +288,15 @@ def prune_record(record, site):
     record.write_text(output.getvalue(), encoding='utf-8')
 
 
-def write_notices(pins, runtime, target, kenlm_licenses, msvc_version=None, model_card=None):
-    """NOTICE.md and licence files. A runtime with the neural model passes
-    the Visual C++ runtime version copied for it and the model card's path."""
+class NeuralNotices(typing.NamedTuple):
+    """What a runtime with the neural model adds to its notices."""
+    msvc_version: str
+    model_card: Path
+
+
+def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
+    """NOTICE.md and licence files; neural is a NeuralNotices for a runtime
+    with the neural model."""
     notices = runtime / 'notices'
     notices.mkdir()
     shutil.copytree(kenlm_licenses, notices / 'kenlm')
@@ -297,7 +304,7 @@ def write_notices(pins, runtime, target, kenlm_licenses, msvc_version=None, mode
     model = pins['model']
     packages = pins['packages']
     rows = ''
-    if msvc_version:
+    if neural:
         details = pins['neural']
         versions = details['versions']
         neural_model = details['model']
@@ -305,11 +312,15 @@ def write_notices(pins, runtime, target, kenlm_licenses, msvc_version=None, mode
         licences = notices / neural_model['name']
         licences.mkdir()
         shutil.copyfile(MODEL_LICENSE, licences / 'LICENSE')
-        shutil.copyfile(model_card, licences / MODEL_CARD)
-        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause; the libraries built into it keep their own licences, listed in its `*.dist-info` | https://pytorch.org |
+        shutil.copyfile(neural.model_card, licences / MODEL_CARD)
+        for name in NEURAL_LICENSES:
+            shutil.copytree(ROOT / 'textslinger/licenses' / name, notices / name)
+        unlicensed = ', '.join(sorted(details['licences_in_notices']))
+        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
+| {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
-| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}, and the copies of msvcp140.dll and vcomp140.dll in `sentencepiece.libs`) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
 | {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
 """
@@ -330,6 +341,22 @@ KenLM is built from the unmodified source above with `MAX_ORDER={pins['kenlm']['
 separate `kenlm` Python extension module, which you may replace with your own build. That
 source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
+
+
+def licence_files(info):
+    """Whether a *.dist-info folder holds a licence text."""
+    names = ('license', 'licence', 'copying', 'notice')
+    return (info / 'licenses').is_dir() or any(
+        path.name.lower().startswith(names) for path in info.iterdir())
+
+
+def check_licence_files(site, in_notices):
+    """Fail if a package ships no licence text and the notices do not carry
+    it, so a new package cannot slip in unattributed."""
+    missing = sorted(info.name for info in site.glob('*.dist-info')
+                     if not licence_files(info) and info.name.split('-')[0].lower() not in in_notices)
+    if missing:
+        raise SystemExit('Packages with no licence text in the runtime: ' + ', '.join(missing))
 
 
 def run_script(python, source, *args, env=None):
@@ -623,7 +650,6 @@ def package(output, work, uv='uv', target=None):
             'numpy': pins['packages']['numpy']['version'],
         },
     }
-    model_source = None
     if lock:
         neural = pins['neural']
         model_source = neural_model(neural['model'], work, model_dir / neural['model']['name'],
@@ -634,8 +660,10 @@ def package(output, work, uv='uv', target=None):
             'words': f"model/{neural['words']['name']}",
         }
         manifest['versions'] |= neural['versions'] | {'msvc_runtime': msvc}
-    write_notices(pins, runtime, target, kenlm_licenses, msvc_version=msvc,
-                  model_card=model_source / MODEL_CARD if model_source else None)
+    write_notices(pins, runtime, target, kenlm_licenses,
+                  NeuralNotices(msvc, model_source / MODEL_CARD) if lock else None)
+    if lock:
+        check_licence_files(site, pins['neural']['licences_in_notices'])
     (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
     if lock:
@@ -736,6 +764,10 @@ MODEL_CARD = 'README.md'
 # The licence of the neural model, stored here because its repository on
 # Hugging Face gives the licence only by name.
 MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
+# Licence texts the neural packages need that their wheels do not ship:
+# Intel's, for the MKL code PyTorch links in and the OpenMP runtime it
+# loads, and Apache-2.0, for the packages that ship none.
+NEURAL_LICENSES = ('intel', 'apache-2.0')
 
 
 def neural_model_files(model, work, attempts=3, delay=10.0):

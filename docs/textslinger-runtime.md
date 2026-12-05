@@ -18,9 +18,12 @@ archive by hash at build time. Installed apps never download it.
 | `model/words.tsv` | Windows x64 only. `word<TAB>log10 frequency` for the words TextSlinger's mixed-case word unigram model gives at least 10^-7.5, spelled with letters and apostrophes |
 | `msvcp140.dll` and the other Visual C++ runtime files | Windows x64 only. The parts PyTorch needs that its wheel does not ship, copied from Visual Studio as one matching set that also replaces the interpreter's own copies, so no Visual C++ Redistributable is needed |
 | `manifest.json` | Target, interpreter and model paths, the model's alphabet, component versions, and on Windows x64 a `neural` entry with the neural model's and word list's paths |
-| `notices/` | `NOTICE.md`; the licences of CPython and the libraries built into it; KenLM's licences, including its bundled double-conversion and integer_to_string code; and the exact KenLM source the library was built from |
+| `notices/` | `NOTICE.md`; the licences of CPython and the libraries built into it; KenLM's licences, including its bundled double-conversion and integer_to_string code; and the exact KenLM source the library was built from. On Windows x64 also `gpt-neo-125m/` (its MIT licence and model card), `intel/` (the Intel Simplified Software License for the oneMKL code PyTorch links in, Intel's End User License Agreement for Developer Tools for the OpenMP runtime PyTorch loads, and their third-party notices) and `apache-2.0/` (for the packages whose wheels ship no licence file) |
 
-The `neural` entry is optional, so the manifest format stays version 1. The macOS
+The `neural` entry is optional, so the manifest format stays version 1. A consumer must
+set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` before importing textslinger and
+load the model from its path in the runtime: without them, loading the model makes
+transformers look up optional kernels on Hugging Face. The macOS
 runtimes have no neural model: PyTorch has no Intel Mac build, and its Apple Silicon
 build needs macOS 14, newer than the macOS 13.3 Switchify PC supports.
 

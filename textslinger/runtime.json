@@ -142,6 +142,11 @@
       "source": "mix_word_case_c4_0.90_subtitle_0.75_1gram.arpa, Zenodo record 24264594, by the TextSlinger authors",
       "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), by Keith Vertanen",
       "changes": "Filtered to words spelled with letters and apostrophes, at least 10^-7.5 likely, with their log10 frequencies"
+    },
+    "licences_in_notices": {
+      "kernels": "Apache-2.0",
+      "sentencepiece": "Apache-2.0",
+      "tokenizers": "Apache-2.0"
     }
   }
 }

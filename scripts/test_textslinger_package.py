@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -343,21 +344,61 @@ class Neural(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             card = Path(directory, 'README.md')
             card.write_text('license: mit')
-            for msvc, expected in (('14.44.35211.0', True), (None, False)):
-                runtime = Path(directory, str(msvc))
+            for neural, expected in ((pkg.NeuralNotices('14.44.35211.0', card), True), (None, False)):
+                runtime = Path(directory, str(expected))
                 licenses = Path(directory, 'kenlm')
                 licenses.mkdir(exist_ok=True)
                 runtime.mkdir()
-                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, msvc_version=msvc,
-                                  model_card=card if msvc else None)
+                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, neural)
                 notice = (runtime / 'notices/NOTICE.md').read_text()
                 for name in ('PyTorch', 'transformers', 'gpt-neo-125m', 'EleutherAI', 'words.tsv',
-                             'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Visual C++', '14.44.35211.0'):
+                             'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Visual C++', '14.44.35211.0',
+                             'Intel Simplified Software License', 'libiomp5md.dll', 'vcomp140.dll',
+                             'kernels, sentencepiece, tokenizers'):
                     self.assertEqual(name in notice, expected, name)
-                # The model's licence and card ship beside the notice.
-                model = runtime / 'notices/gpt-neo-125m'
-                self.assertEqual((model / 'LICENSE').is_file(), expected)
-                self.assertEqual((model / 'README.md').is_file(), expected)
+                # The model's licence and card, Intel's licences and the
+                # Apache licence ship beside the notice.
+                notices = runtime / 'notices'
+                for path in ('gpt-neo-125m/LICENSE', 'gpt-neo-125m/README.md', 'intel/mkl-LICENSE.txt',
+                             'intel/openmp-LICENSE.txt', 'intel/openmp-third-party-programs.txt',
+                             'apache-2.0/LICENSE-2.0.txt'):
+                    self.assertEqual((notices / path).is_file(), expected, path)
+
+    def test_a_package_without_a_licence_text_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            touch(site, 'a-1.dist-info/LICENSE.txt', 'b-1.dist-info/licenses/x', 'c-1.dist-info/COPYING',
+                  'tokenizers-0.23.3.dist-info/METADATA', 'kernels-1.dist-info/METADATA')
+            pkg.check_licence_files(site, {'tokenizers': 'Apache-2.0', 'kernels': 'Apache-2.0'})
+            with self.assertRaises(SystemExit) as stopped:
+                pkg.check_licence_files(site, {'tokenizers': 'Apache-2.0'})
+            self.assertIn('kernels-1.dist-info', str(stopped.exception))
+        # Every package the notices cover must have a text there.
+        self.assertTrue((pkg.ROOT / 'textslinger/licenses/apache-2.0/LICENSE-2.0.txt').is_file())
+        self.assertEqual(set(self.pins['neural']['licences_in_notices'].values()), {'Apache-2.0'})
+
+    def test_the_model_is_converted_its_tokenizer_copied_and_its_weights_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work, destination = Path(directory, 'work'), Path(directory, 'model')
+            source = work / 'neural-source-m'
+            touch(source, *pkg.MODEL_TOKENIZER)
+            destination.mkdir()
+            (destination / 'stale.bin').write_text('old')
+
+            def convert(python, script, folder, target, env):
+                self.assertEqual((env['HF_HUB_OFFLINE'], env['TRANSFORMERS_OFFLINE']), ('1', '1'))
+                Path(target).mkdir()
+                Path(target, 'model.safetensors').write_text('weights')
+
+            model = {'name': 'm', 'files': {}, 'download_urls': [],
+                     'safetensors_sha256': hashlib.sha256(b'weights').hexdigest()}
+            with unittest.mock.patch.object(pkg, 'run_script', convert):
+                pkg.neural_model(model, work, destination, 'python')
+                self.assertEqual(sorted(p.name for p in destination.iterdir()),
+                                 sorted([*pkg.MODEL_TOKENIZER, 'model.safetensors']))
+                model['safetensors_sha256'] = '0' * 64
+                with self.assertRaises(SystemExit):
+                    pkg.neural_model(model, work, destination, 'python')
 
 
 class Record(unittest.TestCase):
