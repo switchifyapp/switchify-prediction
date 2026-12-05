@@ -40,11 +40,20 @@ covers `libiomp5md.dll` and `libiompstubs5md.dll`. Under it, the product's maker
   (section 3.1);
 - takes responsibility for uses where failure could cause injury or death (section 3.3),
   worth weighing for assistive technology;
-- complies with export laws (section 12.2).
+- complies with export laws (section 12.2);
+- may not build an AI application with them where Intel's documentation prohibits it,
+  and the application must not violate an internationally recognised human right
+  (section 3.5.C).
 
-The Intel Simplified Software License (`notices/intel/mkl-LICENSE.txt`), which covers the
-oneMKL code, requires its terms to be reproduced in the product's documentation; Intel's
-text carries no separate copyright line. Rust code compiled into some packages (tokenizers, kernels,
+The Intel Simplified Software License (`notices/intel/mkl-LICENSE.txt`) covers the oneMKL
+code. It requires the product's maker to:
+
+- redistribute it unmodified, and reproduce its terms in the product's documentation
+  (Intel's text carries no separate copyright line);
+- permit no reverse engineering, decompiling or disassembly of it;
+- not use Intel's name to endorse or promote the product;
+- take full responsibility for uses where failure may cause injury or death;
+- comply with export laws. Rust code compiled into some packages (tokenizers, kernels,
 safetensors, pydantic_core and hf_xet) is not yet listed crate by crate; see
 switchifyapp/switchify-prediction#99. The macOS
 runtimes have no neural model: PyTorch has no Intel Mac build, and its Apple Silicon

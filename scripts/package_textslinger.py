@@ -9,6 +9,7 @@ checked against textslinger/runtime.json. Build tools: uv, git, a C++
 compiler (Visual Studio on Windows, which also supplies the C++ runtime).
 """
 import argparse
+import email.parser
 import gzip
 import hashlib
 import http.client
@@ -375,13 +376,15 @@ def declared_licences(info):
     """Each licence a *.dist-info folder's METADATA declares, in letters and
     digits only: its License-Expression if it has one, otherwise each License
     value and licence classifier."""
-    headers = (info / 'METADATA').read_text(encoding='utf-8', errors='replace').split('\n\n', 1)[0]
-    fields = [line.partition(':') for line in headers.splitlines()]
-    expression = [value for key, _, value in fields if key == 'License-Expression']
+    # The email header parser unfolds continuation lines, so a License value
+    # spread over several lines is read whole, and ignores the keys' case.
+    headers = email.parser.HeaderParser().parsestr(
+        (info / 'METADATA').read_text(encoding='utf-8', errors='replace'), headersonly=True)
+    expression = headers.get_all('License-Expression') or []
     if expression:
         return [letters(value) for value in expression]
-    return [letters(value) for key, _, value in fields
-            if key == 'License' or (key == 'Classifier' and value.strip().startswith('License'))]
+    return [letters(value) for value in headers.get_all('License') or []] + [
+        letters(value) for value in headers.get_all('Classifier') or [] if value.strip().startswith('License')]
 
 
 def check_licence_files(site, in_notices):

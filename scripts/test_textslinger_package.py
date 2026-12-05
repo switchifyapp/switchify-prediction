@@ -396,6 +396,7 @@ class Neural(unittest.TestCase):
             stops({'tokenizers': 'Apache-2.0', 'huggingface_hub': 'Apache-2.0'}, 'kernels-1.dist-info')
             stops({**in_notices, 'gone': 'Apache-2.0'}, 'gone is not installed')
             for headers in (('License-Expression: MIT',), ('License-Expression: Apache-2.0 AND GPL-3.0-only',),
+                            ('License: Apache-2.0\n        AND GPL-3.0-only',), ('license-expression: MIT',),
                             ('License: Apache-2.0', 'Classifier: License :: OSI Approved :: MIT License'), ()):
                 package('kernels-1', *headers)
                 stops(in_notices, 'kernels does not declare exactly Apache-2.0')
