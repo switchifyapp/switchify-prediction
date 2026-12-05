@@ -3,7 +3,7 @@
 Builds the TextSlinger runtime that Switchify PC bundles for word suggestions.
 
 Switchify PC's word suggestions come from [TextSlinger](https://github.com/kdv123/textslinger):
-its n-gram model everywhere, and on Windows x64 also a neural model (GPT-Neo 125M),
+its n-gram model everywhere, and on Windows x64 and Apple Silicon also a neural model (GPT-Neo 125M),
 which reads the whole context. This repository packages a
 self-contained runtime for them, for each platform Switchify PC supports, and
 publishes it with each release. Switchify PC pins the archives by hash at build
