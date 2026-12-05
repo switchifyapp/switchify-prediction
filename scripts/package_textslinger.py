@@ -292,9 +292,10 @@ def prune_record(record, site):
 
 
 class NeuralNotices(typing.NamedTuple):
-    """What a runtime with the neural model adds to its notices."""
-    msvc_version: str
+    """What a runtime with the neural model adds to its notices: the model
+    card, and on Windows the version of the Visual C++ runtime copied in."""
     model_card: Path
+    msvc_version: str | None = None
 
 
 def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
@@ -316,18 +317,26 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
         licences.mkdir()
         shutil.copyfile(MODEL_LICENSE, licences / 'LICENSE')
         shutil.copyfile(neural.model_card, licences / MODEL_CARD)
-        for name in NEURAL_LICENSES:
+        windows = target.endswith('windows-msvc')
+        for name in NEURAL_LICENSES + (WINDOWS_NEURAL_LICENSES if windows else ()):
             shutil.copytree(ROOT / 'textslinger/licenses' / name, notices / name)
         unlicensed = ', '.join(sorted(details['licences_in_notices']))
-        bundled = '; '.join(f'`{path}` {version}' for path, version in bundled_msvc(runtime / layout(target)['site']))
-        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` and `torch/lib/libiompstubs5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
+        if windows:
+            torch_licence = ("BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL "
+                             "(Intel Simplified Software License) and loads Intel's OpenMP runtime, "
+                             "`torch/lib/libiomp5md.dll` and `torch/lib/libiompstubs5md.dll` (Intel End User "
+                             "License Agreement for Developer Tools); Intel's licences and third-party notices "
+                             "are in `intel/`")
+        else:
+            torch_licence = ("BSD-3-Clause and others, listed in its `*.dist-info`, including LLVM's OpenMP "
+                             "runtime, `torch/lib/libomp.dylib`, whose licence is there as "
+                             "`licenses/third_party/llvm-openmp/LICENSE.txt`")
+        rows = f"""| PyTorch | {versions['torch']} | {torch_licence} | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
 | Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0), protobuf (BSD-3-Clause) with its utf8_range (MIT), FlatBuffers (Apache-2.0) and pybind11 (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
-| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
-| Microsoft Visual C++ runtime files that wheels bundle: {bundled} | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
-| {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
+{windows_rows(details, neural, runtime / layout(target)['site']) if windows else ''}| {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
 | {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
 """
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
@@ -347,6 +356,16 @@ KenLM is built from the unmodified source above with `MAX_ORDER={pins['kenlm']['
 separate `kenlm` Python extension module, which you may replace with your own build. That
 source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
+
+
+def windows_rows(details, neural, site):
+    """NOTICE.md rows for the Visual C++ runtime in a Windows runtime with
+    the neural model."""
+    bundled = '; '.join(f'`{path}` {version}' for path, version in bundled_msvc(site))
+    licence = ('Redistributable files under the Microsoft Visual Studio licence | '
+               'https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files')
+    return (f"| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural.msvc_version} | {licence} |\n"
+            f"| Microsoft Visual C++ runtime files that wheels bundle: {bundled} | | {licence} |\n")
 
 
 def bundled_msvc(site):
@@ -682,7 +701,8 @@ def package(output, work, uv='uv', target=None):
     if lock:
         run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
              '--target', site, '-r', lock])
-        msvc = install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
+        if target.endswith('windows-msvc'):
+            msvc = install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
     clean(runtime, site)
 
     model = pins['model']
@@ -711,9 +731,9 @@ def package(output, work, uv='uv', target=None):
             'model': f"model/{neural['model']['name']}",
             'words': f"model/{neural['words']['name']}",
         }
-        manifest['versions'] |= neural['versions'] | {'msvc_runtime': msvc}
+        manifest['versions'] |= neural['versions'] | ({'msvc_runtime': msvc} if msvc else {})
     write_notices(pins, runtime, target, kenlm_licenses,
-                  NeuralNotices(msvc, model_source / MODEL_CARD) if lock else None)
+                  NeuralNotices(model_source / MODEL_CARD, msvc) if lock else None)
     if lock:
         check_licence_files(site, pins['neural']['licences_in_notices'])
     (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -818,7 +838,10 @@ MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
 # Licence texts the neural packages need that their wheels do not ship:
 # Intel's, for the MKL code PyTorch links in and the OpenMP runtime it
 # loads, and Apache-2.0, for the packages that ship none.
-NEURAL_LICENSES = ('intel', 'apache-2.0', 'sentencepiece')
+NEURAL_LICENSES = ('apache-2.0', 'sentencepiece')
+# Licence texts only the Windows neural runtime needs: PyTorch's Windows build
+# has Intel's code, where its macOS build uses LLVM's OpenMP instead.
+WINDOWS_NEURAL_LICENSES = ('intel',)
 # Visual C++ runtime files that wheels bundle in their *.libs folders, under
 # names with a hash added.
 BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')

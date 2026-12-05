@@ -11,6 +11,7 @@ import zipfile
 import package_textslinger as pkg
 
 TARGETS = ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin', 'x86_64-apple-darwin']
+NEURAL_TARGETS = ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin']
 
 
 class Pins(unittest.TestCase):
@@ -210,16 +211,27 @@ class Neural(unittest.TestCase):
     def setUp(self):
         self.pins = json.loads(pkg.PINS.read_text())
 
-    def test_only_windows_x64_has_a_neural_model(self):
-        lock = pkg.neural_requirements(self.pins, 'x86_64-pc-windows-msvc')
-        self.assertTrue(lock.is_file())
-        for target in ('aarch64-apple-darwin', 'x86_64-apple-darwin'):
-            self.assertIsNone(pkg.neural_requirements(self.pins, target))
+    def test_windows_x64_and_apple_silicon_have_a_neural_model(self):
+        for target in NEURAL_TARGETS:
+            self.assertTrue(pkg.neural_requirements(self.pins, target).is_file(), target)
+        # PyTorch has no Intel Mac build.
+        self.assertIsNone(pkg.neural_requirements(self.pins, 'x86_64-apple-darwin'))
 
-    def test_the_lock_is_hash_pinned_and_leaves_runtime_json_packages_to_it(self):
-        lock = pkg.neural_requirements(self.pins, 'x86_64-pc-windows-msvc').read_text()
+    def test_the_locks_are_hash_pinned_alike_and_leave_runtime_json_packages_to_them(self):
         import re
-        entries = re.findall(r'^([a-z0-9_.-]+)==([^ ]+) \\$', lock, re.M)
+        names = {}
+        for target in NEURAL_TARGETS:
+            lock = pkg.neural_requirements(self.pins, target).read_text()
+            entries = re.findall(r'^([a-z0-9_.-]+)==([^ ]+) \\$', lock, re.M)
+            self.check_lock(lock, entries)
+            names[target] = dict(entries)
+        # The same packages and versions, apart from what only Windows needs.
+        windows, mac = names['x86_64-pc-windows-msvc'], names['aarch64-apple-darwin']
+        self.assertEqual(set(windows) - set(mac), {'colorama'})
+        self.assertEqual({name: windows[name] for name in mac}, mac)
+
+    def check_lock(self, lock, entries):
+        import re
         names = {name for name, _ in entries}
         self.assertIn(('torch', self.pins['neural']['versions']['torch']), entries)
         self.assertIn(('transformers', self.pins['neural']['versions']['transformers']), entries)
@@ -344,7 +356,7 @@ class Neural(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             card = Path(directory, 'README.md')
             card.write_text('license: mit')
-            for neural, expected in ((pkg.NeuralNotices('14.44.35211.0', card), True), (None, False)):
+            for neural, expected in ((pkg.NeuralNotices(card, '14.44.35211.0'), True), (None, False)):
                 runtime = Path(directory, str(expected))
                 licenses = Path(directory, 'kenlm')
                 licenses.mkdir(exist_ok=True)
@@ -367,6 +379,25 @@ class Neural(unittest.TestCase):
                              'sentencepiece/utf8_range-LICENSE', 'sentencepiece/flatbuffers-LICENSE',
                              'sentencepiece/pybind11-LICENSE'):
                     self.assertEqual((notices / path).is_file(), expected, path)
+
+    def test_apple_silicon_notices_have_the_model_but_no_intel_or_microsoft_parts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            card = Path(directory, 'README.md')
+            card.write_text('license: mit')
+            runtime, licenses = Path(directory, 'runtime'), Path(directory, 'kenlm')
+            runtime.mkdir()
+            licenses.mkdir()
+            pkg.write_notices(self.pins, runtime, 'aarch64-apple-darwin', licenses, pkg.NeuralNotices(card))
+            notice = (runtime / 'notices/NOTICE.md').read_text()
+            for name in ('PyTorch', 'libomp.dylib', 'llvm-openmp', 'gpt-neo-125m', 'words.tsv',
+                         'kernels, sentencepiece, tokenizers', 'darts-clone'):
+                self.assertIn(name, notice)
+            for name in ('Intel', 'Visual C++', 'libiomp5md.dll'):
+                self.assertNotIn(name, notice)
+            notices = runtime / 'notices'
+            self.assertFalse((notices / 'intel').exists())
+            for path in ('gpt-neo-125m/LICENSE', 'apache-2.0/LICENSE-2.0.txt', 'sentencepiece/protobuf-LICENSE'):
+                self.assertTrue((notices / path).is_file(), path)
 
     def test_a_package_without_a_licence_text_stops_the_build(self):
         def metadata(*lines):

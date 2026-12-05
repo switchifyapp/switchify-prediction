@@ -67,7 +67,8 @@
   },
   "neural": {
     "requirements": {
-      "x86_64-pc-windows-msvc": "textslinger/neural-x86_64-pc-windows-msvc.txt"
+      "x86_64-pc-windows-msvc": "textslinger/neural-x86_64-pc-windows-msvc.txt",
+      "aarch64-apple-darwin": "textslinger/neural-aarch64-apple-darwin.txt"
     },
     "versions": {
       "torch": "2.15.0",
