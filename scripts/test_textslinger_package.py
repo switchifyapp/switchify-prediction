@@ -353,29 +353,63 @@ class Neural(unittest.TestCase):
                 notice = (runtime / 'notices/NOTICE.md').read_text()
                 for name in ('PyTorch', 'transformers', 'gpt-neo-125m', 'EleutherAI', 'words.tsv',
                              'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Visual C++', '14.44.35211.0',
-                             'Intel Simplified Software License', 'libiomp5md.dll', 'vcomp140.dll',
-                             'kernels, sentencepiece, tokenizers'):
+                             'Intel Simplified Software License', 'libiomp5md.dll', 'libiompstubs5md.dll',
+                             'kernels, sentencepiece, tokenizers', 'darts-clone', 'protobuf (BSD-3-Clause)'):
                     self.assertEqual(name in notice, expected, name)
                 # The model's licence and card, Intel's licences and the
                 # Apache licence ship beside the notice.
                 notices = runtime / 'notices'
                 for path in ('gpt-neo-125m/LICENSE', 'gpt-neo-125m/README.md', 'intel/mkl-LICENSE.txt',
                              'intel/openmp-LICENSE.txt', 'intel/openmp-third-party-programs.txt',
-                             'apache-2.0/LICENSE-2.0.txt'):
+                             'apache-2.0/LICENSE-2.0.txt', 'sentencepiece/protobuf-LICENSE',
+                             'sentencepiece/darts_clone-LICENSE', 'sentencepiece/rapidhash-NOTICE'):
                     self.assertEqual((notices / path).is_file(), expected, path)
 
     def test_a_package_without_a_licence_text_stops_the_build(self):
+        def metadata(*lines):
+            return 'Metadata-Version: 2.1\nName: x\n' + '\n'.join(lines) + '\n\nLicense: GPL in the body\n'
+
         with tempfile.TemporaryDirectory() as directory:
             site = Path(directory)
-            touch(site, 'a-1.dist-info/LICENSE.txt', 'b-1.dist-info/licenses/x', 'c-1.dist-info/COPYING',
-                  'tokenizers-0.23.3.dist-info/METADATA', 'kernels-1.dist-info/METADATA')
-            pkg.check_licence_files(site, {'tokenizers': 'Apache-2.0', 'kernels': 'Apache-2.0'})
+            touch(site, 'a-1.dist-info/LICENSE.txt', 'b-1.dist-info/licenses/sub/LICENSE', 'c-1.dist-info/COPYING')
+            for name, header in (('tokenizers-0.23.3', 'Classifier: License :: OSI Approved :: Apache Software License'),
+                                 ('kernels-1', 'License: Apache-2.0'), ('huggingface_hub-1', '')):
+                (site / f'{name}.dist-info').mkdir()
+                (site / f'{name}.dist-info/METADATA').write_text(metadata(header))
+            in_notices = {'tokenizers': 'Apache-2.0', 'kernels': 'Apache-2.0', 'huggingface-hub': 'Apache-2.0'}
+            # Names are matched in their normalised form, and a package that
+            # declares no licence is taken at the notices' word.
+            pkg.check_licence_files(site, in_notices)
+            for notices, problem in (
+                    ({'tokenizers': 'Apache-2.0', 'huggingface_hub': 'Apache-2.0'}, 'kernels-1.dist-info'),
+                    ({**in_notices, 'gone': 'Apache-2.0'}, 'gone is not installed')):
+                with self.assertRaises(SystemExit) as stopped:
+                    pkg.check_licence_files(site, notices)
+                self.assertIn(problem, str(stopped.exception))
+            # A package whose metadata declares another licence.
+            (site / 'kernels-1.dist-info/METADATA').write_text(metadata('License-Expression: MIT'))
             with self.assertRaises(SystemExit) as stopped:
-                pkg.check_licence_files(site, {'tokenizers': 'Apache-2.0'})
-            self.assertIn('kernels-1.dist-info', str(stopped.exception))
-        # Every package the notices cover must have a text there.
+                pkg.check_licence_files(site, in_notices)
+            self.assertIn('kernels declares another licence', str(stopped.exception))
+            # A licenses folder without a licence file in it is no licence.
+            touch(site, 'd-1.dist-info/licenses/AUTHORS')
+            with self.assertRaises(SystemExit):
+                pkg.check_licence_files(site, {'tokenizers': 'Apache-2.0', 'huggingface_hub': 'Apache-2.0',
+                                               'kernels': 'Apache-2.0'})
+        # Every licence the notices carry has its text there.
         self.assertTrue((pkg.ROOT / 'textslinger/licenses/apache-2.0/LICENSE-2.0.txt').is_file())
-        self.assertEqual(set(self.pins['neural']['licences_in_notices'].values()), {'Apache-2.0'})
+        self.assertLessEqual(set(self.pins['neural']['licences_in_notices'].values()), set(pkg.LICENCE_SPELLINGS))
+
+    def test_bundled_cpp_runtime_files_are_listed_with_their_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            for path, version in (('numpy.libs/msvcp140-ab.dll', (14, 40, 33810, 0)),
+                                  ('sentencepiece.libs/vcomp140-cd.dll', (14, 51, 36231, 0))):
+                (site / path).parent.mkdir(exist_ok=True)
+                (site / path).write_bytes(fixed_file_info(version))
+            touch(site, 'numpy.libs/libopenblas.dll', 'torch/lib/msvcp140.dll')
+            self.assertEqual(pkg.bundled_msvc(site), [('numpy.libs/msvcp140-ab.dll', '14.40.33810.0'),
+                                                      ('sentencepiece.libs/vcomp140-cd.dll', '14.51.36231.0')])
 
     def test_the_model_is_converted_its_tokenizer_copied_and_its_weights_checked(self):
         with tempfile.TemporaryDirectory() as directory:

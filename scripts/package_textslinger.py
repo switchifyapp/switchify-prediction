@@ -316,11 +316,14 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
         for name in NEURAL_LICENSES:
             shutil.copytree(ROOT / 'textslinger/licenses' / name, notices / name)
         unlicensed = ', '.join(sorted(details['licences_in_notices']))
-        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
+        bundled = '; '.join(f'`{path}` {version}' for path, version in bundled_msvc(runtime / layout(target)['site']))
+        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` and `torch/lib/libiompstubs5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
+| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0) and protobuf (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
-| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}, and the copies of msvcp140.dll and vcomp140.dll in `sentencepiece.libs`) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| Microsoft Visual C++ runtime files that wheels bundle: {bundled} | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
 | {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
 """
@@ -343,20 +346,56 @@ source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
 
 
+def bundled_msvc(site):
+    """(path relative to site, file version) of each Visual C++ runtime file
+    a wheel bundles in its *.libs folder."""
+    return sorted((path.relative_to(site).as_posix(),
+                   '.'.join(map(str, file_version(path.read_bytes()) or ())) or 'unknown')
+                  for path in site.glob('*.libs/*.dll') if path.name.lower().startswith(BUNDLED_MSVC))
+
+
 def licence_files(info):
-    """Whether a *.dist-info folder holds a licence text."""
+    """Whether a *.dist-info folder holds a licence text, at any depth."""
     names = ('license', 'licence', 'copying', 'notice')
-    return (info / 'licenses').is_dir() or any(
-        path.name.lower().startswith(names) for path in info.iterdir())
+    return any(path.is_file() and path.name.lower().startswith(names) for path in info.rglob('*'))
+
+
+def package_name(name):
+    """A distribution name in its normalised form, as in dist-info folders."""
+    import re
+    return re.sub(r'[-_.]+', '_', name).lower()
+
+
+def letters(text):
+    return ''.join(character for character in text.lower() if character.isalnum())
+
+
+def declared_licence(info):
+    """The License, License-Expression and licence classifier lines of a
+    *.dist-info folder's METADATA, as one string."""
+    headers = (info / 'METADATA').read_text(encoding='utf-8', errors='replace').split('\n\n', 1)[0]
+    return '\n'.join(line for line in headers.splitlines()
+                     if line.startswith(('License:', 'License-Expression:', 'Classifier: License')))
 
 
 def check_licence_files(site, in_notices):
     """Fail if a package ships no licence text and the notices do not carry
-    it, so a new package cannot slip in unattributed."""
-    missing = sorted(info.name for info in site.glob('*.dist-info')
-                     if not licence_files(info) and info.name.split('-')[0].lower() not in in_notices)
-    if missing:
-        raise SystemExit('Packages with no licence text in the runtime: ' + ', '.join(missing))
+    it, so a new package cannot slip in unattributed. A package the notices
+    carry must be installed, and its metadata must not declare another
+    licence than the notices give."""
+    infos = {package_name(info.name.split('-')[0]): info for info in site.glob('*.dist-info')}
+    in_notices = {package_name(name): licence for name, licence in in_notices.items()}
+    problems = [f'{info.name} has no licence text' for name, info in sorted(infos.items())
+                if not licence_files(info) and name not in in_notices]
+    for name, licence in sorted(in_notices.items()):
+        if name not in infos:
+            problems.append(f'{name} is not installed')
+            continue
+        declared = letters(declared_licence(infos[name]))
+        if declared and not any(spelling in declared for spelling in LICENCE_SPELLINGS[licence]):
+            problems.append(f'{name} declares another licence than {licence}')
+    if problems:
+        raise SystemExit('Licence texts do not match the runtime: ' + '; '.join(problems))
 
 
 def run_script(python, source, *args, env=None):
@@ -767,7 +806,13 @@ MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
 # Licence texts the neural packages need that their wheels do not ship:
 # Intel's, for the MKL code PyTorch links in and the OpenMP runtime it
 # loads, and Apache-2.0, for the packages that ship none.
-NEURAL_LICENSES = ('intel', 'apache-2.0')
+NEURAL_LICENSES = ('intel', 'apache-2.0', 'sentencepiece')
+# Visual C++ runtime files that wheels bundle in their *.libs folders, under
+# names with a hash added.
+BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')
+# How package metadata may spell each licence the notices carry for packages
+# that ship no licence file, in letters and digits only.
+LICENCE_SPELLINGS = {'Apache-2.0': ('apache20', 'apachesoftwarelicense')}
 
 
 def neural_model_files(model, work, attempts=3, delay=10.0):
