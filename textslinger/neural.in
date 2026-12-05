@@ -1,0 +1,4 @@
+# Inputs for neural-<target>.txt. Keep textslinger and numpy in step with runtime.json.
+textslinger[llm]==0.5.0
+torch==2.15.0
+numpy==2.5.5

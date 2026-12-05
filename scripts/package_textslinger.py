@@ -2,10 +2,14 @@
 """Build the TextSlinger runtime that Switchify PC bundles, for this host.
 
 The runtime is standalone CPython with numpy, KenLM and textslinger,
-plus the binary n-gram model. Every download is checked against
-textslinger/runtime.json. Build tools: uv, git, a C++ compiler.
+plus the binary n-gram model. The Windows x64 runtime also has the neural
+model: CPU PyTorch and its packages, the Visual C++ runtime they need, the
+model converted to bf16 safetensors, and a word list. Every download is
+checked against textslinger/runtime.json. Build tools: uv, git, a C++
+compiler (Visual Studio on Windows, which also supplies the C++ runtime).
 """
 import argparse
+import email.parser
 import gzip
 import hashlib
 import http.client
@@ -13,11 +17,14 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
+import typing
 import urllib.request
 import zipfile
 
@@ -53,6 +60,13 @@ def layout(target):
         return {'python': 'python.exe', 'stdlib': 'Lib', 'site': 'Lib/site-packages'}
     return {'python': f'bin/python{PYTHON}', 'stdlib': f'lib/python{PYTHON}',
             'site': f'lib/python{PYTHON}/site-packages'}
+
+
+def neural_requirements(pins, target):
+    """The hash-pinned lock of the neural model's packages for target, or None
+    when target's runtime has no neural model."""
+    lock = pins['neural']['requirements'].get(target)
+    return ROOT / lock if lock else None
 
 
 def requirements(pins, target):
@@ -248,6 +262,16 @@ def clean(runtime, site):
     for info in site.glob('*.dist-info'):
         for name in ('direct_url.json', 'uv_cache.json', 'REQUESTED'):
             (info / name).unlink(missing_ok=True)
+    # PyTorch's C++ headers and build tools, for compiling extensions.
+    for name in ('torch/include', 'torch/bin', 'torch/share'):
+        shutil.rmtree(site / name, ignore_errors=True)
+    for path in list((site / 'torch/lib').rglob('*.h')):
+        path.unlink()
+    for path in sorted((site / 'torch/lib').glob('**/'), reverse=True):
+        if path != site / 'torch/lib' and not any(path.iterdir()):
+            path.rmdir()
+    for path in list(site.rglob('*.pdb')):
+        path.unlink()
     for path in sorted(runtime.rglob('__pycache__'), reverse=True):
         shutil.rmtree(path, ignore_errors=True)
     for info in site.glob('*.dist-info'):
@@ -267,13 +291,45 @@ def prune_record(record, site):
     record.write_text(output.getvalue(), encoding='utf-8')
 
 
-def write_notices(pins, runtime, target, kenlm_licenses):
+class NeuralNotices(typing.NamedTuple):
+    """What a runtime with the neural model adds to its notices."""
+    msvc_version: str
+    model_card: Path
+
+
+def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
+    """NOTICE.md and licence files; neural is a NeuralNotices for a runtime
+    with the neural model."""
     notices = runtime / 'notices'
     notices.mkdir()
     shutil.copytree(kenlm_licenses, notices / 'kenlm')
     shutil.copytree(PYTHON_LICENSES, notices / 'python')
     model = pins['model']
     packages = pins['packages']
+    rows = ''
+    if neural:
+        details = pins['neural']
+        versions = details['versions']
+        neural_model = details['model']
+        words = details['words']
+        licences = notices / neural_model['name']
+        licences.mkdir()
+        shutil.copyfile(MODEL_LICENSE, licences / 'LICENSE')
+        shutil.copyfile(neural.model_card, licences / MODEL_CARD)
+        for name in NEURAL_LICENSES:
+            shutil.copytree(ROOT / 'textslinger/licenses' / name, notices / name)
+        unlicensed = ', '.join(sorted(details['licences_in_notices']))
+        bundled = '; '.join(f'`{path}` {version}' for path, version in bundled_msvc(runtime / layout(target)['site']))
+        rows = f"""| PyTorch | {versions['torch']} | BSD-3-Clause and others, listed in its `*.dist-info`. It includes Intel oneMKL (Intel Simplified Software License) and loads Intel's OpenMP runtime, `torch/lib/libiomp5md.dll` and `torch/lib/libiompstubs5md.dll` (Intel End User License Agreement for Developer Tools); Intel's licences and third-party notices are in `intel/` | https://pytorch.org |
+| transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
+| {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
+| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0), protobuf (BSD-3-Clause) with its utf8_range (MIT), FlatBuffers (Apache-2.0) and pybind11 (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
+| The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
+| Microsoft Visual C++ runtime ({', '.join(details['msvc_runtime'])}) | {neural.msvc_version} | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| Microsoft Visual C++ runtime files that wheels bundle: {bundled} | | Redistributable files under the Microsoft Visual Studio licence | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
+| {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
+| {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
+"""
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
 
 Built from switchify-prediction for Switchify PC. Licence texts for the Python
@@ -286,11 +342,82 @@ packages are in their `*.dist-info` folders under `{layout(target)['site']}`.
 | numpy | {packages['numpy']['version']} | BSD-3-Clause and bundled licences | https://pypi.org/project/numpy/ |
 | KenLM | {pins['kenlm']['version']} | LGPL-2.1-or-later; bundled double-conversion (BSD-3-Clause), string_piece (BSD-3-Clause) and integer_to_string (MIT) notices are in `kenlm/`; murmur_hash is public domain | {pins['kenlm']['url']} |
 | {model['name']} | | {model['permission']} | {model['source']}, {model['url']} |
-
+{rows}
 KenLM is built from the unmodified source above with `MAX_ORDER={pins['kenlm']['max_order']}`, as the
 separate `kenlm` Python extension module, which you may replace with your own build. That
 source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
+
+
+def bundled_msvc(site):
+    """(path relative to site, file version) of each Visual C++ runtime file
+    a wheel bundles in its *.libs folder."""
+    return sorted((path.relative_to(site).as_posix(),
+                   '.'.join(map(str, file_version(path.read_bytes()) or ())) or 'unknown')
+                  for path in site.glob('*.libs/*.dll') if path.name.lower().startswith(BUNDLED_MSVC))
+
+
+def licence_files(info):
+    """Whether a *.dist-info folder holds a licence text, at any depth."""
+    names = ('license', 'licence', 'copying', 'notice')
+    return any(path.is_file() and path.name.lower().startswith(names) for path in info.rglob('*'))
+
+
+def package_name(name):
+    """A distribution name in its normalised form, as in dist-info folders."""
+    return re.sub(r'[-_.]+', '_', name).lower()
+
+
+def letters(text):
+    return ''.join(character for character in text.lower() if character.isalnum())
+
+
+def declared_licences(info):
+    """Each licence a *.dist-info folder's METADATA declares, in letters and
+    digits only: its License-Expression if it has one, otherwise each License
+    value and licence classifier."""
+    # The email header parser unfolds continuation lines, so a License value
+    # spread over several lines is read whole, and ignores the keys' case.
+    headers = email.parser.HeaderParser().parsestr(
+        (info / 'METADATA').read_text(encoding='utf-8', errors='replace'), headersonly=True)
+    # A malformed line would end the headers early and hide the rest.
+    if headers.defects:
+        raise SystemExit(f'{info.name}/METADATA could not be read: {headers.defects}')
+    expression = headers.get_all('License-Expression') or []
+    if expression:
+        return [letters(value) for value in expression]
+    return [letters(value) for value in headers.get_all('License') or []] + [
+        letters(value) for value in headers.get_all('Classifier') or [] if value.strip().startswith('License')]
+
+
+def check_licence_files(site, in_notices):
+    """Fail if a package ships no licence text and the notices do not carry
+    it, so a new package cannot slip in unattributed. A package the notices
+    carry must be installed, still ship no licence text, and declare exactly
+    the licence the notices give."""
+    infos = {package_name(info.name.split('-')[0]): info for info in site.glob('*.dist-info')}
+    in_notices = {package_name(name): licence for name, licence in in_notices.items()}
+    problems = [f'{info.name} has no licence text' for name, info in sorted(infos.items())
+                if not licence_files(info) and name not in in_notices]
+    for name, licence in sorted(in_notices.items()):
+        if name not in infos:
+            problems.append(f'{name} is not installed')
+            continue
+        if licence_files(infos[name]):
+            problems.append(f'{name} now ships a licence text; drop it from the notices')
+        declared = declared_licences(infos[name])
+        if not declared or not all(value in LICENCE_SPELLINGS[licence] for value in declared):
+            problems.append(f'{name} does not declare exactly {licence}')
+    if problems:
+        raise SystemExit('Licence texts do not match the runtime: ' + '; '.join(problems))
+
+
+def run_script(python, source, *args, env=None):
+    """Run Python source with python in isolated mode, from a temporary file."""
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / 'script.py'
+        script.write_text(source)
+        run([python, '-I', script, *args], env=env)
 
 
 def smoke_test(runtime, target, pins):
@@ -311,29 +438,69 @@ assert "I" in cased, cased
 assert not any(name.split(".")[0] == "torch" for name in sys.modules), "torch was imported"
 print("smoke test:", words, cased)
 """
-    with tempfile.TemporaryDirectory() as directory:
-        script = Path(directory) / 'check.py'
-        script.write_text(check)
-        run([runtime / layout(target)['python'], '-I', script,
-             runtime / 'model' / pins['model']['name'], pins['model']['alphabet']])
+    run_script(runtime / layout(target)['python'], check,
+               runtime / 'model' / pins['model']['name'], pins['model']['alphabet'])
+
+
+def neural_smoke_test(runtime, target):
+    """The neural model must load and predict from the runtime alone, with
+    the network blocked, and use the whole context."""
+    check = """
+import json, os, socket, sys
+from pathlib import Path
+def offline(*args, **kwargs):
+    raise OSError("network blocked by the smoke test")
+socket.socket.connect = offline
+socket.create_connection = offline
+socket.getaddrinfo = offline
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+from textslinger import CausalSubwordLanguageModel, Device, Precision
+runtime = Path(sys.argv[1])
+neural = json.loads((runtime / "manifest.json").read_text())["neural"]
+model = CausalSubwordLanguageModel(lang_model_name=str(runtime / neural["model"]),
+                                   device=Device.CPU, precision=Precision.BF16)
+def words(context):
+    return [w.word for w in model.predict_words(left_context=context,
+        word_spelling_characters=tuple("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'"),
+        word_ending_characters=(" ",), predict_lower=False, nbest=5).top(5)]
+nice = words("Have a nice ")
+assert "day" in nice, nice
+# An earlier sentence changes the suggestions: alone, the second sentence
+# offers "do" before "eat", "gym" before "hospital" and "bathroom" first.
+for earlier, sentence, word in (("I'm hungry. ", "Can I have something to ", "eat"),
+                                ("I feel sick. ", "I am going to the ", "hospital"),
+                                ("My tooth hurts. ", "I need to go to the ", "dentist")):
+    alone, after = words(sentence), words(earlier + sentence)
+    assert after[0] == word and alone[0] != word, (alone, after)
+known = dict(line.split("\\t") for line in (runtime / neural["words"]).read_text(encoding="utf-8").splitlines())
+assert {"day", "I", "John"} <= known.keys()
+print("neural smoke test:", nice, after, len(known), "words")
+"""
+    run_script(runtime / layout(target)['python'], check, runtime)
 
 
 # DLLs every supported Windows provides (msvcrt.dll is the system C runtime,
 # not a redistributable). Anything else must ship in the runtime.
 WINDOWS_SYSTEM_DLLS = {
-    'advapi32.dll', 'bcrypt.dll', 'cabinet.dll', 'comctl32.dll', 'comdlg32.dll', 'crypt32.dll',
-    'dbghelp.dll', 'gdi32.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msi.dll',
-    'msvcrt.dll', 'mswsock.dll', 'normaliz.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
+    'advapi32.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'cabinet.dll', 'combase.dll',
+    'comctl32.dll', 'comdlg32.dll', 'crypt32.dll', 'dbghelp.dll', 'gdi32.dll', 'imagehlp.dll',
+    'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msi.dll', 'msvcrt.dll', 'mswsock.dll',
+    'normaliz.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'pdh.dll', 'powrprof.dll',
     'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll',
     'shlwapi.dll', 'sspicli.dll',
     'user32.dll', 'userenv.dll', 'version.dll', 'winhttp.dll', 'winmm.dll', 'wintrust.dll',
     'ws2_32.dll',
 }
+# Folders a package adds to the DLL search path with os.add_dll_directory
+# when it is imported, relative to site-packages. Like a wheel's *.libs
+# folder, they count for every file, though only once the package that adds
+# them is imported.
+ADDED_DLL_DIRECTORIES = ('torch/lib',)
 
 
 def pe_imports(data):
     """DLL names a PE file imports, including delay-loaded ones."""
-    import struct
     if data[:2] != b'MZ':
         return []
     pe = struct.unpack_from('<I', data, 0x3C)[0]
@@ -375,14 +542,17 @@ def windows_search_sets(files, runtime):
     """For each file, the DLL names the loader can find for it in the runtime.
 
     Python loads extensions searching their own folder and the interpreter's;
-    wheels add their *.libs folder with os.add_dll_directory.
+    wheels add their *.libs folder, and PyTorch its lib folder, with
+    os.add_dll_directory.
     """
     names = {}
     for path in files:
         names.setdefault(path.parent, set()).add(path.name.lower())
     shared = set(names.get(runtime, set()))
     for folder, contents in names.items():
-        if folder.name.endswith('.libs'):
+        added = any(folder.as_posix().endswith('/site-packages/' + name)
+                    for name in ADDED_DLL_DIRECTORIES)
+        if folder.name.endswith('.libs') or added:
             shared |= contents
     return {path: shared | names[path.parent] for path in files}
 
@@ -507,14 +677,19 @@ def package(output, work, uv='uv', target=None):
     run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
          '--target', site, '-r', reqs])
     run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--target', site, kenlm_wheel])
+    lock = neural_requirements(pins, target)
+    msvc = None
+    if lock:
+        run([uv, 'pip', 'install', '--python', base_python, '--no-deps', '--require-hashes',
+             '--target', site, '-r', lock])
+        msvc = install_msvc_runtime(runtime, pins['neural']['msvc_runtime'], msvc_runtime_folder())
     clean(runtime, site)
 
     model = pins['model']
     model_dir = runtime / 'model'
     model_dir.mkdir()
     fetch_model(model, work, model_dir / model['name'])
-    write_notices(pins, runtime, target, kenlm_licenses)
-    (runtime / 'manifest.json').write_text(json.dumps({
+    manifest = {
         'format_version': 1,
         'target': target,
         'python': layout(target)['python'],
@@ -526,8 +701,25 @@ def package(output, work, uv='uv', target=None):
             'kenlm': pins['kenlm']['version'],
             'numpy': pins['packages']['numpy']['version'],
         },
-    }, indent=2) + '\n')
+    }
+    if lock:
+        neural = pins['neural']
+        model_source = neural_model(neural['model'], work, model_dir / neural['model']['name'],
+                                    runtime / layout(target)['python'])
+        word_list(neural['words'], work, model_dir / neural['words']['name'])
+        manifest['neural'] = {
+            'model': f"model/{neural['model']['name']}",
+            'words': f"model/{neural['words']['name']}",
+        }
+        manifest['versions'] |= neural['versions'] | {'msvc_runtime': msvc}
+    write_notices(pins, runtime, target, kenlm_licenses,
+                  NeuralNotices(msvc, model_source / MODEL_CARD) if lock else None)
+    if lock:
+        check_licence_files(site, pins['neural']['licences_in_notices'])
+    (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
+    if lock:
+        neural_smoke_test(runtime, target)
     clean(runtime, site)
     check_native_dependencies(runtime, target)
 
@@ -537,6 +729,164 @@ def package(output, work, uv='uv', target=None):
     (output / f'{name}.sha256').write_text(f'{sha256(zipped)}  {name}\n')
     print(f'{zipped} ({zipped.stat().st_size / 1e6:.1f} MB)')
     return zipped
+
+
+def file_version(data):
+    """The (major, minor, build, revision) file version of a PE file's
+    VS_FIXEDFILEINFO, or None when it has none."""
+    at = data.find(b'\xbd\x04\xef\xfe')
+    if at < 0 or len(data) < at + 16:
+        return None
+    high, low = struct.unpack_from('<II', data, at + 8)
+    return high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF
+
+
+def msvc_runtime_folder():
+    """Visual Studio's newest x64 C++ runtime folder for redistribution.
+
+    SWITCHIFY_MSVC_CRT may name the folder instead.
+    """
+    if folder := os.environ.get('SWITCHIFY_MSVC_CRT'):
+        return Path(folder)
+    vswhere = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
+                   'Microsoft Visual Studio/Installer/vswhere.exe')
+    if not vswhere.is_file():
+        raise SystemExit('vswhere.exe was not found; install Visual Studio with the C++ tools')
+    installations = subprocess.run(
+        [str(vswhere), '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+         '-property', 'installationPath', '-utf8'], check=True, capture_output=True,
+        encoding='utf-8').stdout.splitlines()
+    return newest_msvc_runtime(Path(installation) for installation in installations)
+
+
+def newest_msvc_runtime(installations):
+    """The newest x64 C++ runtime folder in the Visual Studio installations."""
+    folders = [folder for installation in installations
+               for folder in installation.glob('VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT')]
+    if not folders:
+        raise SystemExit('No Visual C++ runtime to redistribute; install the Visual Studio C++ tools')
+
+    def version(folder):
+        return tuple(int(part) for part in folder.parent.parent.name.split('.') if part.isdigit())
+    return max(folders, key=version)
+
+
+def install_msvc_runtime(runtime, names, folder):
+    """Copy one matching set of the Visual C++ runtime beside the interpreter.
+
+    PyTorch's DLLs need parts of it that its wheel does not ship. They are
+    loaded once per process by name, so the interpreter's own copies are
+    replaced too, keeping every part the same version. A copy older than the
+    interpreter's would break it, so that stops the build. Returns the copied
+    version, as major.minor.build.revision, for the notices and manifest.
+    """
+    versions = set()
+    for name in names:
+        source = folder / name
+        if not source.is_file():
+            raise SystemExit(f'{name} is missing from {folder}')
+        existing = runtime / name
+        if existing.exists():
+            old = file_version(existing.read_bytes())
+            new = file_version(source.read_bytes())
+            if old and (not new or new < old):
+                raise SystemExit(f'{source} is older than the runtime\'s {name}')
+        versions.add(file_version(source.read_bytes()))
+        shutil.copyfile(source, existing)
+    if len(versions) != 1 or None in versions:
+        raise SystemExit(f'The Visual C++ runtime in {folder} is not one versioned set')
+    return '.'.join(map(str, versions.pop()))
+
+
+# Converts the downloaded model, run with the runtime's interpreter so the
+# conversion uses the runtime's own pinned packages.
+CONVERT_MODEL = """
+import sys, torch
+from transformers import AutoModelForCausalLM
+model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype=torch.bfloat16)
+model.save_pretrained(sys.argv[2], safe_serialization=True)
+"""
+# The tokenizer files, which go into the runtime unchanged beside the
+# weights and configs that save_pretrained writes.
+MODEL_TOKENIZER = ('tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'vocab.json',
+                   'merges.txt')
+# Kept with the model's licence in the notices.
+MODEL_CARD = 'README.md'
+# The licence of the neural model, stored here because its repository on
+# Hugging Face gives the licence only by name.
+MODEL_LICENSE = ROOT / 'textslinger/licenses/gpt-neo-125m/LICENSE'
+# Licence texts the neural packages need that their wheels do not ship:
+# Intel's, for the MKL code PyTorch links in and the OpenMP runtime it
+# loads, and Apache-2.0, for the packages that ship none.
+NEURAL_LICENSES = ('intel', 'apache-2.0', 'sentencepiece')
+# Visual C++ runtime files that wheels bundle in their *.libs folders, under
+# names with a hash added.
+BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')
+# How package metadata may spell each licence the notices carry for packages
+# that ship no licence file, in letters and digits only. A declaration must
+# be one of them exactly: "Apache-2.0 AND GPL-3.0-only" is not Apache-2.0.
+LICENCE_SPELLINGS = {'Apache-2.0': {'apache20', 'apachelicense20', 'apachelicenseversion20',
+                                   'licenseosiapprovedapachesoftwarelicense'}}
+
+
+def neural_model_files(model, work, attempts=3, delay=10.0):
+    """Download each of the neural model's pinned files, from our copy first."""
+    folder = work / f"neural-source-{model['name']}"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, pin in model['files'].items():
+        download([url.format(file=name) for url in model['download_urls']], folder / name, pin['sha256'],
+                 pin['bytes'], attempts=attempts, delay=delay)
+    return folder
+
+
+def neural_model(model, work, destination, python, attempts=3, delay=10.0):
+    """Download the neural model, convert it to bf16 safetensors with its
+    tied output weights stored once, and check the weights' pinned hash.
+    Returns the folder holding the downloaded files."""
+    folder = neural_model_files(model, work, attempts, delay)
+    shutil.rmtree(destination, ignore_errors=True)
+    env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
+    run_script(python, CONVERT_MODEL, folder, destination, env=env)
+    for name in MODEL_TOKENIZER:
+        shutil.copyfile(folder / name, destination / name)
+    weights = destination / 'model.safetensors'
+    if sha256(weights) != model['safetensors_sha256']:
+        raise SystemExit(f'The converted neural model does not match its pinned hash: {sha256(weights)}')
+    return folder
+
+
+def derive_words(arpa, destination, min_log10):
+    """Write "word<TAB>log10 frequency" for each word of the gzip ARPA unigram
+    model at least min_log10 likely and spelled with letters and apostrophes,
+    in the model's order."""
+    # At least one letter: the model also has bare apostrophes.
+    spelled = re.compile(r"[A-Za-z']*[A-Za-z][A-Za-z']*")
+    count = 0
+    with gzip.open(arpa, 'rt', encoding='utf-8') as source, \
+            open(destination, 'w', encoding='utf-8', newline='\n') as target:
+        unigrams = False
+        for line in source:
+            line = line.rstrip('\n')
+            if line.startswith('\\'):
+                unigrams = line == '\\1-grams:'
+                continue
+            fields = line.split('\t')
+            if not unigrams or len(fields) < 2:
+                continue
+            if float(fields[0]) >= min_log10 and spelled.fullmatch(fields[1]):
+                target.write(f'{fields[1]}\t{fields[0]}\n')
+                count += 1
+    return count
+
+
+def word_list(words, work, destination, attempts=3, delay=10.0):
+    """Download the word unigram model, derive the word list from it and check
+    the list's pinned hash."""
+    arpa = download(words['download_urls'], work / 'words.arpa.gz', words['gzip_sha256'],
+                    words['gzip_bytes'], attempts=attempts, delay=delay)
+    derive_words(arpa, destination, words['min_log10'])
+    if sha256(destination) != words['sha256']:
+        raise SystemExit(f'The derived word list does not match its pinned hash: {sha256(destination)}')
 
 
 def fetch_model(model, work, destination, attempts=3, delay=10.0):
