@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import unittest
@@ -255,8 +256,6 @@ class Neural(unittest.TestCase):
     def check_lock(self, lock, entries):
         import re
         names = {name for name, _ in entries}
-        self.assertIn(('torch', self.pins['neural']['versions']['torch']), entries)
-        self.assertIn(('transformers', self.pins['neural']['versions']['transformers']), entries)
         # KenLM is built with MAX_ORDER=12; a PyPI wheel from the lock would replace it.
         self.assertFalse(names & (set(self.pins['packages']) | {'kenlm'}))
         for block in re.split(r'\n(?=[a-z])', lock.split('\n', 6)[-1].strip()):
@@ -266,6 +265,13 @@ class Neural(unittest.TestCase):
         for name in ('textslinger', 'numpy'):
             self.assertIn(f"=={self.pins['packages'][name]['version']}",
                           next(line for line in inputs if line.startswith(name)))
+        self.assertIn(f"torch=={dict(entries)['torch']}", inputs)
+
+    def test_the_manifest_and_notices_take_versions_from_the_lock(self):
+        for target in NEURAL_TARGETS:
+            versions = pkg.locked_versions(pkg.neural_requirements(self.pins, target))
+            self.assertTrue({*pkg.NEURAL_VERSIONS, 'sentencepiece'} <= versions.keys(), target)
+            self.assertTrue(all(re.fullmatch(r'[0-9][0-9a-z.+]*', version) for version in versions.values()))
 
     def test_neural_sources_come_from_our_copy_first_and_are_hash_pinned(self):
         neural = self.pins['neural']
