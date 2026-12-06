@@ -16,7 +16,8 @@ Each release carries `textslinger-runtime-<target>.zip` and a `.sha256` file for
 - `x86_64-apple-darwin`
 
 See [docs/textslinger-runtime.md](docs/textslinger-runtime.md) for what is inside
-and how to build it.
+and how to build it. See [Code standards](CODE_STANDARDS.md) when changing the
+packager or workflows.
 
 ## Releasing
 
