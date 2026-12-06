@@ -70,6 +70,12 @@ def neural_requirements(pins, target):
     return ROOT / lock if lock else None
 
 
+def locked_versions(lock):
+    """The version of each package a hash-pinned lock installs, by normalised name."""
+    return {package_name(name): version
+            for name, version in re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)', lock.read_text(), re.M)}
+
+
 def requirements(pins, target):
     """Hash-checked requirement lines for the runtime's packages on target."""
     lines = []
@@ -317,7 +323,7 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
     rows = ''
     if neural:
         details = pins['neural']
-        versions = details['versions']
+        versions = locked_versions(neural_requirements(pins, target))
         neural_model = details['model']
         words = details['words']
         licences = notices / neural_model['name']
@@ -341,7 +347,7 @@ def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
         rows = f"""| PyTorch | {versions['torch']} | {torch_licence} | https://pytorch.org |
 | transformers | {versions['transformers']} | Apache-2.0 | https://github.com/huggingface/transformers |
 | {unlicensed} | | Apache-2.0, in `apache-2.0/`: their wheels ship no licence file | https://pypi.org |
-| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0), protobuf (BSD-3-Clause) with its utf8_range (MIT), FlatBuffers (Apache-2.0) and pybind11 (BSD-3-Clause), from sentencepiece's v0.2.3 build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
+| Code compiled into sentencepiece | | darts-clone (BSD-2-Clause), libsais (Apache-2.0), rapidhash (BSD-2-Clause), abseil-cpp (Apache-2.0), protobuf (BSD-3-Clause) with its utf8_range (MIT), FlatBuffers (Apache-2.0) and pybind11 (BSD-3-Clause), from sentencepiece's v{versions['sentencepiece']} build; their licences are in `sentencepiece/` | https://github.com/google/sentencepiece |
 | The other packages in `{layout(target)['site']}` | | Their own licences, in their `*.dist-info` folders | https://pypi.org |
 {windows_rows(details, neural, runtime / layout(target)['site']) if windows else ''}| {neural_model['name']}, converted to bf16 safetensors | | {neural_model['licence']} | {neural_model['source']}, {neural_model['url']} |
 | {words['name']} | | {words['licence']}. {words['changes']} | {words['source']}, {words['download_urls'][-1]} |
@@ -738,7 +744,10 @@ def package(output, work, uv='uv', target=None):
             'model': f"model/{neural['model']['name']}",
             'words': f"model/{neural['words']['name']}",
         }
-        manifest['versions'] |= neural['versions'] | ({'msvc_runtime': msvc} if msvc else {})
+        locked = locked_versions(lock)
+        manifest['versions'] |= {name: locked[name] for name in NEURAL_VERSIONS}
+        if msvc:
+            manifest['versions']['msvc_runtime'] = msvc
     write_notices(pins, runtime, target, kenlm_licenses,
                   NeuralNotices(model_source / MODEL_CARD, msvc) if lock else None)
     if lock:
@@ -849,6 +858,8 @@ NEURAL_LICENSES = ('apache-2.0', 'sentencepiece')
 # Licence texts only the Windows neural runtime needs: PyTorch's Windows build
 # has Intel's code, where its macOS build uses LLVM's OpenMP instead.
 WINDOWS_NEURAL_LICENSES = ('intel',)
+# The neural packages whose versions the manifest records, read from the lock.
+NEURAL_VERSIONS = ('torch', 'transformers')
 # PyTorch's shared-memory manager, which its import looks for on macOS.
 TORCH_SHM_MANAGER = 'torch_shm_manager'
 # Visual C++ runtime files that wheels bundle in their *.libs folders, under
