@@ -120,7 +120,7 @@ def requirements(pins, target):
     return lines
 
 
-def sha256(path):
+def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, 'rb') as file:
         for chunk in iter(lambda: file.read(1 << 20), b''):
@@ -150,13 +150,18 @@ def fetch_once(url, partial, digest, size):
         raise Mismatch(f'{url} does not match its pinned hash')
 
 
-def download(urls, path, digest, size=None, attempts=3, delay=10.0):
+def matches_pin(path: Path, digest: str, size: int | None) -> bool:
+    return path.is_file() and (size is None or path.stat().st_size == size) and sha256(path) == digest
+
+
+def download(urls: str | list[str], path: Path, digest: str, size: int | None = None,
+             attempts: int = 3, delay: float = 10.0) -> Path:
     """Download to path unless a verified copy exists.
 
     Tries each URL in order, retrying network errors, and accepts only bytes
     that match the pinned size and hash. A mismatching source is not retried.
     """
-    if path.exists() and sha256(path) == digest:
+    if matches_pin(path, digest, size):
         return path
     partial = path.with_name(path.name + '.partial')
     failures = []
@@ -451,7 +456,7 @@ def declared_licences(info):
         letters(value) for value in headers.get_all('Classifier') or [] if value.strip().startswith('License')]
 
 
-def check_licence_files(site, in_notices):
+def check_licence_files(site: Path, in_notices: dict[str, str]) -> None:
     """Fail if a package ships no licence text and the notices do not carry
     it, so a new package cannot slip in unattributed. A package the notices
     carry must be installed, still ship no licence text, and declare exactly
@@ -763,7 +768,7 @@ def package(output, work, uv='uv', target=None):
     if neural:
         manifest['neural'] = neural.manifest
         manifest['versions'] |= neural.versions
-        check_licence_files(site, pins['neural']['licences_in_notices'])
+    check_licence_files(site, pins['neural']['licences_in_notices'] if neural else {})
     write_notices(pins, runtime, target, kenlm_licenses, neural and neural.notices)
     (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
@@ -948,7 +953,7 @@ def word_list(words, work, destination, attempts=3, delay=10.0):
 def fetch_model(model, work, destination, attempts=3, delay=10.0):
     """Download the gzip model once, then decompress and check the model's hash."""
     cached = work / model['name']
-    if not (cached.exists() and sha256(cached) == model['sha256']):
+    if not matches_pin(cached, model['sha256'], model['bytes']):
         compressed = work / (model['name'] + '.gz')
         # Our own copy first, then the original source; both must match the pin.
         download(model['download_urls'], compressed, model['gzip_sha256'], model['gzip_bytes'],
@@ -961,9 +966,9 @@ def fetch_model(model, work, destination, attempts=3, delay=10.0):
                     raise SystemExit('The model is larger than pinned')
                 target.write(chunk)
         compressed.unlink()
-        if sha256(cached) != model['sha256']:
+        if not matches_pin(cached, model['sha256'], model['bytes']):
             cached.unlink()
-            raise SystemExit('The model does not match its pinned hash')
+            raise SystemExit('The model does not match its pinned size or hash')
     shutil.copyfile(cached, destination)
 
 

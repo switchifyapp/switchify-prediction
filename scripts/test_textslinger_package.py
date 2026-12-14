@@ -427,6 +427,15 @@ class Neural(unittest.TestCase):
             for path in ('gpt-neo-125m/LICENSE', 'apache-2.0/LICENSE-2.0.txt', 'sentencepiece/protobuf-LICENSE'):
                 self.assertTrue((notices / path).is_file(), path)
 
+    def test_non_neural_packages_need_their_own_licences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            touch(site, 'textslinger-1.dist-info/METADATA')
+            with self.assertRaisesRegex(SystemExit, 'textslinger-1.dist-info has no licence text'):
+                pkg.check_licence_files(site, {})
+            touch(site, 'textslinger-1.dist-info/LICENSE')
+            pkg.check_licence_files(site, {})
+
     def test_a_package_without_a_licence_text_stops_the_build(self):
         def metadata(*lines):
             return 'Metadata-Version: 2.1\nName: x\n' + '\n'.join(lines) + '\n\nLicense: GPL in the body\n'
@@ -617,6 +626,32 @@ class ModelDownload(unittest.TestCase):
         compressed, model = self.model(b'model bytes')
         with self.assertRaises(SystemExit):
             self.fetch(compressed, model, {'mirror.gz': None, 'osf.gz': b'tampered'})
+
+    def test_cached_download_requires_the_pinned_size_even_when_the_hash_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cached = Path(directory, 'cached')
+            cached.write_bytes(b'abc')
+            source = Path(directory, 'source')
+            source.write_bytes(cached.read_bytes())
+            digest = pkg.sha256(cached)
+            with self.assertRaisesRegex(SystemExit, 'larger than pinned'):
+                pkg.download(source.as_uri(), cached, digest, size=2)
+            source.unlink()
+            self.assertEqual(pkg.download(source.as_uri(), cached, digest, size=3, attempts=1), cached)
+
+    def test_short_model_is_rejected_with_or_without_a_cache(self):
+        compressed, model = self.model(b'abc', bytes=4)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / 'source.gz'
+            source.write_bytes(compressed)
+            model['download_urls'] = [source.as_uri()]
+            for cached in (False, True):
+                if cached:
+                    (work / model['name']).write_bytes(b'abc')
+                with self.subTest(cached=cached), self.assertRaisesRegex(SystemExit, 'pinned size'):
+                    pkg.fetch_model(model, work, work / 'out')
+                self.assertFalse((work / 'out').exists())
 
     def test_a_verified_model_is_written(self):
         compressed, model = self.model(b'model bytes')
