@@ -3,6 +3,21 @@
 These standards apply to new and changed code in the TextSlinger runtime
 packager. Fix nearby violations when they are part of the same change.
 
+## What is enforced automatically
+
+The [TextSlinger runtime workflow](.github/workflows/textslinger.yml) runs
+these checks on Windows x64, Apple Silicon and Intel Macs for every pull
+request. The release workflow reuses the same builds.
+
+| Rule | Check |
+| --- | --- |
+| Each target has Python and package pins. Build tools and sources have hashes. | `scripts/test_textslinger_package.py` |
+| The bundled interpreter can run the predictor, including offline neural prediction where supported. | `smoke_test` and `neural_smoke_test` in `scripts/package_textslinger.py` |
+| Native libraries resolve inside the runtime or to allowed system dependencies. | `check_native_dependencies` in `scripts/package_textslinger.py` |
+
+Reviewers check the remaining rules. If the same mistake keeps coming up in
+review, add a test for it.
+
 ## Reuse and readability
 
 - Check `scripts/package_textslinger.py` and its tests for existing helpers
@@ -36,15 +51,21 @@ packager. Fix nearby violations when they are part of the same change.
   with Switchify PC. Check the consumer when changing any of them. Preserve
   the n-gram-only runtime and verify offline prediction on neural targets.
 
-## Validation and review
+## Tests
 
 - Run `python -m unittest discover -s scripts -p "test_textslinger*.py"`.
   Use temporary directories and local fixtures for unit tests. Add a regression
   test when an existing test would miss the failure.
-- For packaging changes, check the TextSlinger runtime workflow's Windows x64,
-  Apple Silicon and Intel Mac builds. They run the bundled predictor and check
-  native dependencies. The release workflow uses the same builds.
-- Check that the pull request reuses existing logic, preserves the archive
-  contract, and documents any new platform requirements or licence terms.
+- For packaging changes, run `python scripts/package_textslinger.py` on a
+  supported host and check all three builds in CI.
+
+## Review checklist
+
+1. Do targets share packaging logic and test setup where their behaviour matches?
+2. Do cached downloads and mirror fallbacks pass the same hash checks as fresh downloads?
+3. Can Switchify PC still find, verify and load the archive using its name, checksum and manifest?
+4. Does the change preserve prediction on targets without neural support?
+5. Are new platform requirements and licence terms documented in the
+   [runtime guide](docs/textslinger-runtime.md) or bundled notices as appropriate?
 
 Adapted from the [Switchify PC code standards](https://github.com/switchifyapp/switchify-pc/blob/7368ae3f4b5791d04e792b20d72bdbec2a380e78/CODE_STANDARDS.md).
