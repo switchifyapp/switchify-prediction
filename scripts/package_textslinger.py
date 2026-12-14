@@ -75,7 +75,17 @@ LICENCE_SPELLINGS = {'Apache-2.0': {'apache20', 'apachelicense20', 'apachelicens
                                    'licenseosiapprovedapachesoftwarelicense'}}
 
 
-def host_target(system=None, machine=None):
+class RuntimePins(typing.TypedDict):
+    format_version: int
+    build_tools: list[str]
+    python: dict
+    packages: dict[str, dict]
+    kenlm: dict
+    model: dict
+    neural: dict
+
+
+def host_target(system: str | None = None, machine: str | None = None) -> str:
     system = system or platform.system()
     machine = (machine or platform.machine()).lower()
     if system == 'Windows' and machine in ('amd64', 'x86_64'):
@@ -87,7 +97,7 @@ def host_target(system=None, machine=None):
     raise SystemExit(f'No TextSlinger runtime for {system} {machine}')
 
 
-def layout(target):
+def layout(target: str) -> dict[str, str]:
     """Paths inside the runtime, relative to its root."""
     if target.endswith('windows-msvc'):
         return {'python': 'python.exe', 'stdlib': 'Lib', 'site': 'Lib/site-packages'}
@@ -95,20 +105,20 @@ def layout(target):
             'site': f'lib/python{PYTHON}/site-packages'}
 
 
-def neural_requirements(pins, target):
+def neural_requirements(pins: RuntimePins, target: str) -> Path | None:
     """The hash-pinned lock of the neural model's packages for target, or None
     when target's runtime has no neural model."""
     lock = pins['neural']['requirements'].get(target)
     return ROOT / lock if lock else None
 
 
-def locked_versions(lock):
+def locked_versions(lock: Path) -> dict[str, str]:
     """The version of each package a hash-pinned lock installs, by normalised name."""
     return {package_name(name): version
             for name, version in re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)', lock.read_text(), re.M)}
 
 
-def requirements(pins, target):
+def requirements(pins: RuntimePins, target: str) -> list[str]:
     """Hash-checked requirement lines for the runtime's packages on target."""
     lines = []
     for name, package in sorted(pins['packages'].items()):
@@ -196,7 +206,7 @@ def safe_extract(archive, destination):
         tar.extractall(destination, filter='data')
 
 
-def build_kenlm(pins, target, uv, base_python, work):
+def build_kenlm(pins: RuntimePins, target: str, uv: str, base_python: Path, work: Path) -> tuple[Path, Path]:
     """Build the KenLM wheel from its hash-checked source with the model's order."""
     kenlm = pins['kenlm']
     source = download(kenlm['url'], work / f'kenlm-{kenlm["version"]}.tar.gz', kenlm['sha256'])
@@ -253,7 +263,7 @@ def build_kenlm(pins, target, uv, base_python, work):
     return built[0], licenses
 
 
-def trim(runtime, target):
+def trim(runtime: Path, target: str) -> None:
     paths = layout(target)
     for name in TRIM_STDLIB:
         shutil.rmtree(runtime / paths['stdlib'] / name, ignore_errors=True)
@@ -287,7 +297,7 @@ def trim(runtime, target):
     (runtime / paths['site']).mkdir(parents=True, exist_ok=True)
 
 
-def clean(runtime, site):
+def clean(runtime: Path, site: Path) -> None:
     for path in list(site.iterdir()):
         if path.is_file() and (path.suffix in ('.exp', '.whl') or path.name == '.lock'):
             path.unlink()
@@ -345,7 +355,8 @@ class NeuralNotices(typing.NamedTuple):
     msvc_version: str | None = None
 
 
-def write_notices(pins, runtime, target, kenlm_licenses, neural=None):
+def write_notices(pins: RuntimePins, runtime: Path, target: str, kenlm_licenses: Path,
+                  neural: NeuralNotices | None = None) -> None:
     """NOTICE.md and licence files; neural is a NeuralNotices for a runtime
     with the neural model."""
     notices = runtime / 'notices'
@@ -486,7 +497,7 @@ def run_script(python, source, *args, env=None):
         run([python, '-I', script, *args], env=env)
 
 
-def smoke_test(runtime, target, pins):
+def smoke_test(runtime: Path, target: str, pins: RuntimePins) -> None:
     """The runtime must predict with the model and never import PyTorch."""
     check = """
 import sys
@@ -508,7 +519,7 @@ print("smoke test:", words, cased)
                runtime / 'model' / pins['model']['name'], pins['model']['alphabet'])
 
 
-def neural_smoke_test(runtime, target):
+def neural_smoke_test(runtime: Path, target: str) -> None:
     """The neural model must load and predict from the runtime alone, with
     the network blocked, and use the whole context."""
     check = """
@@ -677,7 +688,7 @@ def unresolved_macos(dependencies, rpaths, path, runtime):
     return sorted(problems)
 
 
-def check_native_dependencies(runtime, target):
+def check_native_dependencies(runtime: Path, target: str) -> None:
     """Fail if a native file needs a library the runtime and the OS do not provide.
 
     The smoke test runs on the build host, where extra libraries can satisfy a
@@ -706,7 +717,7 @@ def check_native_dependencies(runtime, target):
     print('native dependencies: only the runtime and the operating system', flush=True)
 
 
-def write_zip(runtime, archive):
+def write_zip(runtime: Path, archive: Path) -> None:
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(p for p in runtime.rglob('*') if p.is_file()):
             info = zipfile.ZipInfo(path.relative_to(runtime).as_posix(), ZIP_TIME)
@@ -718,13 +729,21 @@ def write_zip(runtime, archive):
                 zf.writestr(info, file.read())
 
 
-def package(output, work, uv='uv', target=None):
-    pins = json.loads(PINS.read_text())
-    target = target or host_target()
-    python = pins['python']['targets'][target]
-    work.mkdir(parents=True, exist_ok=True)
-    output.mkdir(parents=True, exist_ok=True)
+class NeuralRuntime(typing.NamedTuple):
+    """What the neural model adds to a runtime's manifest and notices."""
+    manifest: dict[str, str]
+    versions: dict[str, str]
+    notices: NeuralNotices
 
+
+class InstalledRuntime(typing.NamedTuple):
+    root: Path
+    kenlm_licenses: Path
+    neural: NeuralRuntime | None
+
+
+def install_runtime(pins: RuntimePins, target: str, work: Path, uv: str) -> InstalledRuntime:
+    python = pins['python']['targets'][target]
     archive = download(python['url'], work / f'python-{target}.tar.gz', python['sha256'], python['bytes'])
     base = work / 'base'
     shutil.rmtree(base, ignore_errors=True)
@@ -752,25 +771,35 @@ def package(output, work, uv='uv', target=None):
 
     model = pins['model']
     fetch_model(model, work, model_dir / model['name'])
-    manifest = {
+    return InstalledRuntime(runtime, kenlm_licenses, neural)
+
+
+def write_manifest(pins: RuntimePins, target: str, installed: InstalledRuntime) -> None:
+    model = pins['model']
+    versions = {
+        'python': pins['python']['version'],
+        'textslinger': pins['packages']['textslinger']['version'],
+        'kenlm': pins['kenlm']['version'],
+        'numpy': pins['packages']['numpy']['version'],
+    }
+    manifest: dict[str, object] = {
         'format_version': 1,
         'target': target,
         'python': layout(target)['python'],
         'model': f"model/{model['name']}",
         'model_alphabet': model['alphabet'],
-        'versions': {
-            'python': pins['python']['version'],
-            'textslinger': pins['packages']['textslinger']['version'],
-            'kenlm': pins['kenlm']['version'],
-            'numpy': pins['packages']['numpy']['version'],
-        },
+        'versions': versions,
     }
-    if neural:
-        manifest['neural'] = neural.manifest
-        manifest['versions'] |= neural.versions
+    if installed.neural:
+        manifest['neural'] = installed.neural.manifest
+        versions.update(installed.neural.versions)
+    (installed.root / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def validate_runtime(pins: RuntimePins, target: str, installed: InstalledRuntime) -> None:
+    runtime, _, neural = installed
+    site = runtime / layout(target)['site']
     check_licence_files(site, pins['neural']['licences_in_notices'] if neural else {})
-    write_notices(pins, runtime, target, kenlm_licenses, neural and neural.notices)
-    (runtime / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     smoke_test(runtime, target, pins)
     if neural:
         neural_smoke_test(runtime, target)
@@ -778,6 +807,8 @@ def package(output, work, uv='uv', target=None):
     clean(runtime, site)
     check_native_dependencies(runtime, target)
 
+
+def archive_runtime(runtime: Path, target: str, output: Path) -> Path:
     name = f'textslinger-runtime-{target}.zip'
     zipped = output / name
     write_zip(runtime, zipped)
@@ -786,14 +817,21 @@ def package(output, work, uv='uv', target=None):
     return zipped
 
 
-class NeuralRuntime(typing.NamedTuple):
-    """What the neural model adds to a runtime's manifest and notices."""
-    manifest: dict[str, str]
-    versions: dict[str, str]
-    notices: NeuralNotices
+def package(output: Path, work: Path, uv: str = 'uv', target: str | None = None) -> Path:
+    pins: RuntimePins = json.loads(PINS.read_text())
+    target = target or host_target()
+    work.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
+    installed = install_runtime(pins, target, work, uv)
+    write_notices(pins, installed.root, target, installed.kenlm_licenses,
+                  installed.neural.notices if installed.neural else None)
+    write_manifest(pins, target, installed)
+    validate_runtime(pins, target, installed)
+    return archive_runtime(installed.root, target, output)
 
 
-def add_neural(pins, target, lock, runtime, uv, base_python, work):
+def add_neural(pins: RuntimePins, target: str, lock: Path, runtime: Path, uv: str,
+               base_python: Path, work: Path) -> NeuralRuntime:
     """Install the neural model's packages, and on Windows the Visual C++
     runtime they need, then convert the model and derive the word list into
     the runtime's model folder."""
@@ -950,7 +988,7 @@ def word_list(words, work, destination, attempts=3, delay=10.0):
         raise SystemExit(f'The derived word list does not match its pinned hash: {sha256(destination)}')
 
 
-def fetch_model(model, work, destination, attempts=3, delay=10.0):
+def fetch_model(model: dict, work: Path, destination: Path, attempts: int = 3, delay: float = 10.0) -> None:
     """Download the gzip model once, then decompress and check the model's hash."""
     cached = work / model['name']
     if not matches_pin(cached, model['sha256'], model['bytes']):

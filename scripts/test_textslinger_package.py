@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -666,6 +667,76 @@ class ModelDownload(unittest.TestCase):
         compressed, model = self.model(b'x' * 4096, bytes=100)
         with self.assertRaises(SystemExit):
             self.fetch(compressed, model)
+
+
+class RuntimeContract(unittest.TestCase):
+    def setUp(self):
+        self.pins = json.loads(pkg.PINS.read_text())
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        self.root = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
+        self.output = self.root / 'out'
+        self.install = contexts.enter_context(unittest.mock.patch.object(pkg, 'install_runtime'))
+        for name in ('smoke_test', 'neural_smoke_test', 'check_native_dependencies'):
+            contexts.enter_context(unittest.mock.patch.object(pkg, name))
+
+    def install_fixture(self, target):
+        runtime = self.root / target
+        licenses = self.root / 'kenlm'
+        touch(licenses, 'LICENSE')
+        touch(runtime, pkg.layout(target)['python'], 'model/' + self.pins['model']['name'])
+        site = runtime / pkg.layout(target)['site']
+        touch(site, 'textslinger-1.dist-info/LICENSE')
+        neural = None
+        if target in NEURAL_TARGETS:
+            for name, licence in self.pins['neural']['licences_in_notices'].items():
+                info = site / f'{name}-1.dist-info'
+                info.mkdir()
+                (info / 'METADATA').write_text(f'License-Expression: {licence}\n')
+            touch(self.root, pkg.MODEL_CARD)
+            touch(runtime, 'model/neural/model.safetensors', 'model/words.tsv')
+            neural = pkg.NeuralRuntime({'model': 'model/neural', 'words': 'model/words.tsv'},
+                                       {'torch': 'test-version'}, pkg.NeuralNotices(self.root / pkg.MODEL_CARD))
+        self.install.return_value = pkg.InstalledRuntime(runtime, licenses, neural)
+        return site
+
+    def test_intel_mac_missing_licence_stops_before_archiving(self):
+        target = 'x86_64-apple-darwin'
+        touch(self.install_fixture(target), 'missing-1.dist-info/METADATA')
+        with self.assertRaisesRegex(SystemExit, 'missing-1.dist-info has no licence text'):
+            pkg.package(self.output, self.root, target=target)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_switchify_pc_archive_contract(self):
+        for target in TARGETS:
+            with self.subTest(target=target):
+                self.install_fixture(target)
+                archive = pkg.package(self.output, self.root, target=target)
+                name = f'textslinger-runtime-{target}.zip'
+                self.assertEqual(archive, self.output / name)
+                checksum = (self.output / f'{name}.sha256').read_text()
+                self.assertEqual(checksum, f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  {name}\n')
+                with zipfile.ZipFile(archive) as bundle:
+                    files = bundle.namelist()
+                    manifest = json.loads(bundle.read('manifest.json'))
+                self.assertIn('notices/NOTICE.md', files)
+                self.assertEqual(manifest['format_version'], 1)
+                self.assertEqual(manifest['target'], target)
+                self.assertIn(manifest['python'], files)
+                self.assertIn(manifest['model'], files)
+                self.assertEqual(manifest['model_alphabet'], self.pins['model']['alphabet'])
+                versions = manifest['versions']
+                for name in ('python', 'kenlm'):
+                    self.assertEqual(versions[name], self.pins[name]['version'])
+                for name in ('textslinger', 'numpy'):
+                    self.assertEqual(versions[name], self.pins['packages'][name]['version'])
+                if target in NEURAL_TARGETS:
+                    self.assertEqual(versions['torch'], 'test-version')
+                    self.assertIn(manifest['neural']['model'] + '/model.safetensors', files)
+                    self.assertIn(manifest['neural']['words'], files)
+                else:
+                    self.assertNotIn('neural', manifest)
+                    self.assertNotIn('torch', versions)
 
 
 class Zip(unittest.TestCase):
