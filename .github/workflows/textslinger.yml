@@ -16,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         # Windows x64 is also the runtime for Windows ARM64, under emulation.
-        os: [windows-latest, macos-latest, macos-15-intel]
+        # Intel Macs stay on GitHub: Blacksmith has only Apple Silicon ones.
+        os: [blacksmith-4vcpu-windows-2025, blacksmith-6vcpu-macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
