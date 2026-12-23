@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import stat
 import struct
@@ -40,8 +39,8 @@ TRIM_STDLIB = ['test', 'tkinter', 'idlelib', 'ensurepip', 'lib2to3', 'turtledemo
 # A fixed timestamp keeps archive metadata independent of build time. Compiled
 # binaries are not byte-for-byte reproducible.
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)
-# Visual C++ runtime files that wheels bundle in their *.libs folders, under
-# names with a hash added.
+# Visual C++ runtime files, beside the interpreter or bundled in a wheel's
+# *.libs folder under names with a hash added.
 BUNDLED_MSVC = ('msvcp140', 'vcomp140', 'vcruntime140', 'concrt140')
 
 
@@ -298,11 +297,11 @@ def write_notices(pins: RuntimePins, runtime: Path, target: str, kenlm_licenses:
     shutil.copytree(PYTHON_LICENSES, notices / 'python')
     model = pins['model']
     packages = pins['packages']
-    # numpy's Windows wheel carries a part of the Visual C++ runtime.
-    rows = ''.join(f"| Microsoft Visual C++ runtime file that a wheel bundles: `{path}` | {version} | "
+    # The Windows interpreter and numpy's wheel each carry part of the Visual C++ runtime.
+    rows = ''.join(f"| Microsoft Visual C++ runtime file: `{path}` | {version} | "
                    "Redistributable files under the Microsoft Visual Studio licence | "
                    "https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |\n"
-                   for path, version in bundled_msvc(runtime / layout(target)['site']))
+                   for path, version in bundled_msvc(runtime, runtime / layout(target)['site']))
     (notices / 'NOTICE.md').write_text(f"""# TextSlinger runtime notices
 
 Built from switchify-prediction for Switchify PC. Licence texts for the Python
@@ -322,12 +321,13 @@ source is included as `kenlm/kenlm-{pins['kenlm']['version']}.tar.gz`.
 """)
 
 
-def bundled_msvc(site):
-    """(path relative to site, file version) of each Visual C++ runtime file
-    a wheel bundles in its *.libs folder."""
-    return sorted((path.relative_to(site).as_posix(),
+def bundled_msvc(runtime, site):
+    """(path relative to runtime, file version) of each Visual C++ runtime file
+    beside the interpreter or in a wheel's *.libs folder."""
+    return sorted((path.relative_to(runtime).as_posix(),
                    '.'.join(map(str, file_version(path.read_bytes()) or ())) or 'unknown')
-                  for path in site.glob('*.libs/*.dll') if path.name.lower().startswith(BUNDLED_MSVC))
+                  for path in [*runtime.glob('*.dll'), *site.glob('*.libs/*.dll')]
+                  if path.name.lower().startswith(BUNDLED_MSVC))
 
 
 def licence_files(info):

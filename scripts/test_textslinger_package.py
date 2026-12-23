@@ -195,7 +195,7 @@ def fixed_file_info(version):
 
 
 class Notices(unittest.TestCase):
-    def test_notices_list_the_model_and_the_cpp_runtime_files_wheels_bundle(self):
+    def test_notices_list_the_model_and_the_cpp_runtime_files(self):
         pins = json.loads(pkg.PINS.read_text())
         for target in TARGETS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
@@ -203,15 +203,19 @@ class Notices(unittest.TestCase):
                 licenses.mkdir()
                 site = runtime / pkg.layout(target)['site']
                 touch(site, 'numpy.libs/libopenblas.dll')
+                touch(runtime, 'python312.dll')
                 bundled = target.endswith('windows-msvc')
                 if bundled:
-                    (site / 'numpy.libs/msvcp140-ab.dll').write_bytes(fixed_file_info((14, 40, 33810, 0)))
+                    for file in (site / 'numpy.libs/msvcp140-ab.dll', runtime / 'vcruntime140.dll'):
+                        file.write_bytes(fixed_file_info((14, 40, 33810, 0)))
                 pkg.write_notices(pins, runtime, target, licenses)
                 notice = (runtime / 'notices/NOTICE.md').read_text()
                 for text in (pins['model']['name'], 'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Keith Vertanen'):
                     self.assertIn(text, notice)
-                self.assertEqual('`numpy.libs/msvcp140-ab.dll` | 14.40.33810.0' in notice, bundled)
-                self.assertNotIn('libopenblas.dll', notice)
+                for file in ('Lib/site-packages/numpy.libs/msvcp140-ab.dll', 'vcruntime140.dll'):
+                    self.assertEqual(f'`{file}` | 14.40.33810.0' in notice, bundled)
+                for other in ('libopenblas.dll', 'python312.dll'):
+                    self.assertNotIn(other, notice)
 
     def test_file_versions_come_from_the_fixed_file_info(self):
         self.assertEqual(pkg.file_version(fixed_file_info((14, 44, 35211, 0))), (14, 44, 35211, 0))
