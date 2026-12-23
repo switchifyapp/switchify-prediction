@@ -13,7 +13,6 @@ import zipfile
 import package_textslinger as pkg
 
 TARGETS = ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin', 'x86_64-apple-darwin']
-NEURAL_TARGETS = ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin']
 
 
 class Pins(unittest.TestCase):
@@ -39,9 +38,9 @@ class Pins(unittest.TestCase):
         self.assertRegex(self.pins['model']['sha256'], r'^[0-9a-f]{64}$')
         self.assertEqual(self.pins['kenlm']['max_order'], 12)
 
-    def test_the_model_comes_from_our_copy_first_and_osf_second(self):
+    def test_the_model_comes_from_our_copy_first_and_zenodo_second(self):
         model = self.pins['model']
-        self.assertEqual(model['download_urls'][-1], model['url'])
+        self.assertIn('/records/' + model['url'].rsplit('/', 1)[-1] + '/', model['download_urls'][-1])
         self.assertTrue(model['download_urls'][0].startswith(
             'https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-'))
 
@@ -77,28 +76,6 @@ def touch(root, *paths):
         target = Path(root, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('x')
-
-
-class Clean(unittest.TestCase):
-    def test_pytorch_keeps_only_what_importing_it_needs(self):
-        for bin_files, kept in ((['torch_shm_manager', 'protoc', 'protoc-3.21.12.0'], ['torch_shm_manager']),
-                                (['protoc.exe'], None)):
-            with tempfile.TemporaryDirectory() as directory:
-                runtime = Path(directory)
-                site = runtime / 'site'
-                touch(site, 'torch/__init__.py', 'torch/include/c10/x.h', 'torch/share/cmake/x.cmake',
-                      'torch/lib/libshm/socket.h', 'torch/lib/libc10.dylib',
-                      *(f'torch/bin/{name}' for name in bin_files))
-                pkg.clean(runtime, site)
-                self.assertFalse((site / 'torch/include').exists())
-                self.assertFalse((site / 'torch/share').exists())
-                self.assertFalse((site / 'torch/lib/libshm').exists())
-                self.assertTrue((site / 'torch/lib/libc10.dylib').is_file())
-                # macOS keeps the shared-memory manager; Windows has no torch/bin left.
-                if kept:
-                    self.assertEqual(sorted(p.name for p in (site / 'torch/bin').iterdir()), kept)
-                else:
-                    self.assertFalse((site / 'torch/bin').exists())
 
 
 class Trim(unittest.TestCase):
@@ -199,20 +176,6 @@ Load command 4
             # DLLs/ is not searched for an extension in site-packages.
             self.assertEqual(pkg.disallowed_windows(['libcrypto-1_1-x64.dll'], other), ['libcrypto-1_1-x64.dll'])
 
-    def test_pytorch_finds_its_lib_folder_and_the_shared_cpp_runtime(self):
-        with tempfile.TemporaryDirectory() as directory:
-            runtime = Path(directory)
-            touch(runtime, 'python312.dll', 'msvcp140.dll', 'Lib/site-packages/torch/_C.pyd',
-                  'Lib/site-packages/torch/lib/torch_python.dll', 'Lib/site-packages/torch/lib/c10.dll',
-                  'Lib/site-packages/other/lib/stray.dll', 'Lib/site-packages/x.pyd')
-            files = [p for p in runtime.rglob('*') if p.is_file()]
-            search = pkg.windows_search_sets(files, runtime)
-            torch = search[runtime / 'Lib/site-packages/torch/_C.pyd']
-            self.assertEqual(pkg.disallowed_windows(['torch_python.dll', 'msvcp140.dll', 'pdh.dll'], torch), [])
-            # Only PyTorch's own lib folder is added, not any folder named lib.
-            other = search[runtime / 'Lib/site-packages/x.pyd']
-            self.assertEqual(pkg.disallowed_windows(['stray.dll'], other), ['stray.dll'])
-
     @unittest.skipUnless(os.name == 'nt', 'reads a Windows executable')
     def test_reads_the_imports_of_a_real_windows_executable(self):
         import sys
@@ -231,292 +194,42 @@ def fixed_file_info(version):
             + b'\0' * 36)
 
 
-class Neural(unittest.TestCase):
-    def setUp(self):
-        self.pins = json.loads(pkg.PINS.read_text())
-
-    def test_windows_x64_and_apple_silicon_have_a_neural_model(self):
-        for target in NEURAL_TARGETS:
-            self.assertTrue(pkg.neural_requirements(self.pins, target).is_file(), target)
-        # PyTorch has no Intel Mac build.
-        self.assertIsNone(pkg.neural_requirements(self.pins, 'x86_64-apple-darwin'))
-
-    def test_the_locks_are_hash_pinned_alike_and_leave_runtime_json_packages_to_them(self):
-        import re
-        names = {}
-        for target in NEURAL_TARGETS:
-            lock = pkg.neural_requirements(self.pins, target).read_text()
-            entries = re.findall(r'^([a-z0-9_.-]+)==([^ ]+) \\$', lock, re.M)
-            self.check_lock(lock, entries)
-            names[target] = dict(entries)
-        # The same packages and versions, apart from what only Windows needs.
-        windows, mac = names['x86_64-pc-windows-msvc'], names['aarch64-apple-darwin']
-        self.assertEqual(set(windows) - set(mac), {'colorama'})
-        self.assertEqual({name: windows[name] for name in mac}, mac)
-
-    def check_lock(self, lock, entries):
-        import re
-        names = {name for name, _ in entries}
-        # KenLM is built with MAX_ORDER=12; a PyPI wheel from the lock would replace it.
-        self.assertFalse(names & (set(self.pins['packages']) | {'kenlm'}))
-        for block in re.split(r'\n(?=[a-z])', lock.split('\n', 6)[-1].strip()):
-            self.assertRegex(block, r'--hash=sha256:[0-9a-f]{64}')
-        inputs = [line for line in (pkg.ROOT / 'textslinger/neural.in').read_text().splitlines()
-                  if line and not line.startswith('#')]
-        for name in ('textslinger', 'numpy'):
-            self.assertIn(f"=={self.pins['packages'][name]['version']}",
-                          next(line for line in inputs if line.startswith(name)))
-        self.assertIn(f"torch=={dict(entries)['torch']}", inputs)
-
-    def test_the_manifest_and_notices_take_versions_from_the_lock(self):
-        for target in NEURAL_TARGETS:
-            versions = pkg.locked_versions(pkg.neural_requirements(self.pins, target))
-            self.assertTrue({*pkg.NEURAL_VERSIONS, 'sentencepiece'} <= versions.keys(), target)
-            self.assertTrue(all(re.fullmatch(r'[0-9][0-9a-z.+]*', version) for version in versions.values()))
-
-    def test_neural_sources_come_from_our_copy_first_and_are_hash_pinned(self):
-        neural = self.pins['neural']
-        ours = 'https://github.com/switchifyapp/switchify-prediction/releases/download/textslinger-model-'
-        model, words = neural['model'], neural['words']
-        self.assertTrue(model['download_urls'][0].startswith(ours))
-        # Hugging Face at a fixed revision, never a branch that can move.
-        self.assertRegex(model['download_urls'][-1],
-                         r'^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/\{file\}$')
-        self.assertTrue(words['download_urls'][0].startswith(ours))
-        self.assertTrue(words['download_urls'][-1].startswith('https://zenodo.org/'))
-        self.assertIn('model.safetensors', model['files'])
-        self.assertTrue(set(pkg.MODEL_TOKENIZER) | {pkg.MODEL_CARD} <= set(model['files']))
-        digests = [pin['sha256'] for pin in model['files'].values()]
-        digests += [model['safetensors_sha256'], words['gzip_sha256'], words['sha256']]
-        for digest in digests:
-            self.assertRegex(digest, r'^[0-9a-f]{64}$')
-            self.assertNotEqual(digest, '0' * 64)
-        self.assertTrue(pkg.MODEL_LICENSE.is_file())
-
-    def test_each_model_file_comes_from_the_first_source_that_has_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            mirror = Path(directory, 'mirror')
-            mirror.mkdir()
-            (mirror / 'config.json').write_text('{}')
-            model = {'name': 'm', 'download_urls': [Path(directory, 'missing').as_uri() + '/{file}',
-                                                     mirror.as_uri() + '/{file}'],
-                     'files': {'config.json': {'bytes': 2, 'sha256': pkg.sha256(mirror / 'config.json')}}}
-            folder = pkg.neural_model_files(model, Path(directory, 'work'), attempts=1, delay=0)
-            self.assertEqual((folder / 'config.json').read_text(), '{}')
-            model['files']['config.json']['sha256'] = '0' * 64
-            (folder / 'config.json').unlink()
-            with self.assertRaises(SystemExit):
-                pkg.neural_model_files(model, Path(directory, 'work'), attempts=1, delay=0)
-
-    def test_word_list_keeps_likely_spelled_words_in_model_order(self):
-        import gzip
-        with tempfile.TemporaryDirectory() as directory:
-            arpa = Path(directory, 'w.arpa.gz')
-            with gzip.open(arpa, 'wt', encoding='utf-8') as file:
-                file.write('\\data\\\nngram 1=8\nngram 2=1\n\n\\1-grams:\n-1.6\tI\t-0.3\n-9.0\trare\n'
-                           '-2.0\tcan\'t\n-3.0\twell-known\n-2.5\t2day\n-1.0\t<s>\n-1.2\t\'\n-1.3\t\'\'\n'
-                           '-2.9\tday\n\n\\2-grams:\n-0.5\tthe day\n\n\\end\\\n')
-            out = Path(directory, 'words.tsv')
-            self.assertEqual(pkg.derive_words(arpa, out, -7.5), 3)
-            self.assertEqual(out.read_text(encoding='utf-8'), "I\t-1.6\ncan't\t-2.0\nday\t-2.9\n")
-
-    def test_a_changed_word_list_stops_the_build(self):
-        import gzip
-        with tempfile.TemporaryDirectory() as directory:
-            arpa = Path(directory, 'words.arpa.gz')
-            with gzip.open(arpa, 'wt', encoding='utf-8') as file:
-                file.write('\\1-grams:\n-1.6\tI\n')
-            words = {'download_urls': [arpa.as_uri()], 'gzip_sha256': pkg.sha256(arpa),
-                     'gzip_bytes': arpa.stat().st_size, 'min_log10': -7.5, 'sha256': '0' * 64}
-            with self.assertRaises(SystemExit):
-                pkg.word_list(words, Path(directory), Path(directory, 'words.tsv'))
-            words['sha256'] = pkg.sha256(Path(directory, 'words.tsv'))
-            pkg.word_list(words, Path(directory), Path(directory, 'words.tsv'))
-
-    def test_the_newest_visual_studio_runtime_is_chosen(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for path in ('a/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT/msvcp140.dll',
-                         'b/VC/Redist/MSVC/14.50.35717/x64/Microsoft.VC145.CRT/msvcp140.dll',
-                         'b/VC/Redist/MSVC/v143/x64/Microsoft.VC143.CRT/msvcp140.dll'):
-                touch(directory, path)
-            newest = pkg.newest_msvc_runtime([Path(directory, 'a'), Path(directory, 'b')])
-            self.assertEqual(newest, Path(directory, 'b/VC/Redist/MSVC/14.50.35717/x64/Microsoft.VC145.CRT'))
-            with self.assertRaises(SystemExit):
-                pkg.newest_msvc_runtime([Path(directory, 'none')])
-            with unittest.mock.patch.dict(os.environ, {'SWITCHIFY_MSVC_CRT': directory}):
-                self.assertEqual(pkg.msvc_runtime_folder(), Path(directory))
+class Notices(unittest.TestCase):
+    def test_notices_list_the_model_and_the_cpp_runtime_files(self):
+        pins = json.loads(pkg.PINS.read_text())
+        for target in TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                runtime, licenses = Path(directory, 'runtime'), Path(directory, 'kenlm')
+                licenses.mkdir()
+                site = runtime / pkg.layout(target)['site']
+                touch(site, 'numpy.libs/libopenblas.dll')
+                touch(runtime, 'python312.dll')
+                bundled = target.endswith('windows-msvc')
+                if bundled:
+                    for file in (site / 'numpy.libs/msvcp140-ab.dll', runtime / 'vcruntime140.dll'):
+                        file.write_bytes(fixed_file_info((14, 40, 33810, 0)))
+                pkg.write_notices(pins, runtime, target, licenses)
+                notice = (runtime / 'notices/NOTICE.md').read_text()
+                for text in (pins['model']['name'], 'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Keith Vertanen'):
+                    self.assertIn(text, notice)
+                for file in ('Lib/site-packages/numpy.libs/msvcp140-ab.dll', 'vcruntime140.dll'):
+                    self.assertEqual(f'`{file}` | 14.40.33810.0' in notice, bundled)
+                for other in ('libopenblas.dll', 'python312.dll'):
+                    self.assertNotIn(other, notice)
 
     def test_file_versions_come_from_the_fixed_file_info(self):
         self.assertEqual(pkg.file_version(fixed_file_info((14, 44, 35211, 0))), (14, 44, 35211, 0))
         self.assertIsNone(pkg.file_version(b'no version here'))
 
-    def test_the_cpp_runtime_is_copied_as_one_set_never_older(self):
-        with tempfile.TemporaryDirectory() as directory:
-            runtime, crt = Path(directory, 'runtime'), Path(directory, 'crt')
-            runtime.mkdir()
-            crt.mkdir()
-            (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 40, 0, 0)))
-            for name in ('vcruntime140.dll', 'msvcp140.dll'):
-                (crt / name).write_bytes(fixed_file_info((14, 44, 0, 0)))
-            self.assertEqual(pkg.install_msvc_runtime(runtime, ['vcruntime140.dll', 'msvcp140.dll'], crt),
-                             '14.44.0.0')
-            self.assertEqual(pkg.file_version((runtime / 'vcruntime140.dll').read_bytes()), (14, 44, 0, 0))
-            self.assertTrue((runtime / 'msvcp140.dll').is_file())
-            (runtime / 'vcruntime140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
-            with self.assertRaises(SystemExit):
-                pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
-            with self.assertRaises(SystemExit):
-                pkg.install_msvc_runtime(runtime, ['missing.dll'], crt)
-            # An unversioned copy cannot replace a versioned one, and every
-            # copied file must be the same version.
-            (crt / 'vcruntime140.dll').write_bytes(b'no version')
-            with self.assertRaises(SystemExit):
-                pkg.install_msvc_runtime(runtime, ['vcruntime140.dll'], crt)
-            # Nor can an unversioned file with no copy to replace.
-            (crt / 'unversioned.dll').write_bytes(b'no version')
-            with self.assertRaises(SystemExit):
-                pkg.install_msvc_runtime(runtime, ['unversioned.dll'], crt)
-            (crt / 'msvcp140.dll').write_bytes(fixed_file_info((14, 50, 0, 0)))
-            (crt / 'other.dll').write_bytes(fixed_file_info((14, 51, 0, 0)))
-            with self.assertRaises(SystemExit):
-                pkg.install_msvc_runtime(runtime, ['msvcp140.dll', 'other.dll'], crt)
-
-    def test_notices_list_the_neural_components_only_where_they_ship(self):
-        with tempfile.TemporaryDirectory() as directory:
-            card = Path(directory, 'README.md')
-            card.write_text('license: mit')
-            for neural, expected in ((pkg.NeuralNotices(card, '14.44.35211.0'), True), (None, False)):
-                runtime = Path(directory, str(expected))
-                licenses = Path(directory, 'kenlm')
-                licenses.mkdir(exist_ok=True)
-                runtime.mkdir()
-                pkg.write_notices(self.pins, runtime, 'x86_64-pc-windows-msvc', licenses, neural)
-                notice = (runtime / 'notices/NOTICE.md').read_text()
-                for name in ('PyTorch', 'transformers', 'gpt-neo-125m', 'EleutherAI', 'words.tsv',
-                             'CC BY 4.0', 'creativecommons.org/licenses/by/4.0', 'Visual C++', '14.44.35211.0',
-                             'Intel Simplified Software License', 'libiomp5md.dll', 'libiompstubs5md.dll',
-                             'kernels, sentencepiece, tokenizers', 'darts-clone', 'protobuf (BSD-3-Clause)',
-                             'utf8_range (MIT)', 'FlatBuffers', 'pybind11'):
-                    self.assertEqual(name in notice, expected, name)
-                # The model's licence and card, Intel's licences and the
-                # Apache licence ship beside the notice.
-                notices = runtime / 'notices'
-                for path in ('gpt-neo-125m/LICENSE', 'gpt-neo-125m/README.md', 'intel/mkl-LICENSE.txt',
-                             'intel/openmp-LICENSE.txt', 'intel/openmp-third-party-programs.txt',
-                             'apache-2.0/LICENSE-2.0.txt', 'sentencepiece/protobuf-LICENSE',
-                             'sentencepiece/darts_clone-LICENSE', 'sentencepiece/rapidhash-NOTICE',
-                             'sentencepiece/utf8_range-LICENSE', 'sentencepiece/flatbuffers-LICENSE',
-                             'sentencepiece/pybind11-LICENSE'):
-                    self.assertEqual((notices / path).is_file(), expected, path)
-
-    def test_apple_silicon_notices_have_the_model_but_no_intel_or_microsoft_parts(self):
-        with tempfile.TemporaryDirectory() as directory:
-            card = Path(directory, 'README.md')
-            card.write_text('license: mit')
-            runtime, licenses = Path(directory, 'runtime'), Path(directory, 'kenlm')
-            runtime.mkdir()
-            licenses.mkdir()
-            pkg.write_notices(self.pins, runtime, 'aarch64-apple-darwin', licenses, pkg.NeuralNotices(card))
-            notice = (runtime / 'notices/NOTICE.md').read_text()
-            for name in ('PyTorch', 'libomp.dylib', 'llvm-openmp', 'gpt-neo-125m', 'words.tsv',
-                         'kernels, sentencepiece, tokenizers', 'darts-clone'):
-                self.assertIn(name, notice)
-            for name in ('Intel', 'Visual C++', 'libiomp5md.dll'):
-                self.assertNotIn(name, notice)
-            notices = runtime / 'notices'
-            self.assertFalse((notices / 'intel').exists())
-            for path in ('gpt-neo-125m/LICENSE', 'apache-2.0/LICENSE-2.0.txt', 'sentencepiece/protobuf-LICENSE'):
-                self.assertTrue((notices / path).is_file(), path)
-
-    def test_non_neural_packages_need_their_own_licences(self):
-        with tempfile.TemporaryDirectory() as directory:
-            site = Path(directory)
-            touch(site, 'textslinger-1.dist-info/METADATA')
-            with self.assertRaisesRegex(SystemExit, 'textslinger-1.dist-info has no licence text'):
-                pkg.check_licence_files(site, {})
-            touch(site, 'textslinger-1.dist-info/LICENSE')
-            pkg.check_licence_files(site, {})
-
     def test_a_package_without_a_licence_text_stops_the_build(self):
-        def metadata(*lines):
-            return 'Metadata-Version: 2.1\nName: x\n' + '\n'.join(lines) + '\n\nLicense: GPL in the body\n'
-
         with tempfile.TemporaryDirectory() as directory:
             site = Path(directory)
             touch(site, 'a-1.dist-info/LICENSE.txt', 'b-1.dist-info/licenses/sub/LICENSE', 'c-1.dist-info/COPYING')
-
-            def package(name, *headers):
-                (site / f'{name}.dist-info').mkdir(exist_ok=True)
-                (site / f'{name}.dist-info/METADATA').write_text(metadata(*headers))
-
-            package('tokenizers-0.23.3', 'Classifier: License :: OSI Approved :: Apache Software License')
-            package('kernels-1', 'License: Apache-2.0')
-            package('huggingface_hub-1', 'License-Expression: Apache-2.0', 'Classifier: License :: Other')
-            in_notices = {'tokenizers': 'Apache-2.0', 'kernels': 'Apache-2.0', 'huggingface-hub': 'Apache-2.0'}
-            # Names are matched in their normalised form; a License-Expression
-            # outranks the classifiers.
-            pkg.check_licence_files(site, in_notices)
-
-            def stops(notices, problem):
-                with self.assertRaises(SystemExit) as stopped:
-                    pkg.check_licence_files(site, notices)
-                self.assertIn(problem, str(stopped.exception))
-
-            stops({'tokenizers': 'Apache-2.0', 'huggingface_hub': 'Apache-2.0'}, 'kernels-1.dist-info')
-            stops({**in_notices, 'gone': 'Apache-2.0'}, 'gone is not installed')
-            for headers in (('License-Expression: MIT',), ('License-Expression: Apache-2.0 AND GPL-3.0-only',),
-                            ('License: Apache-2.0\n        AND GPL-3.0-only',), ('license-expression: MIT',),
-                            ('License: Apache-2.0', 'Classifier: License :: OSI Approved :: MIT License'), ()):
-                package('kernels-1', *headers)
-                stops(in_notices, 'kernels does not declare exactly Apache-2.0')
-            # A malformed line would hide the MIT classifier after it.
-            package('kernels-1', 'License: Apache-2.0', 'not a header',
-                    'Classifier: License :: OSI Approved :: MIT License')
-            stops(in_notices, 'kernels-1.dist-info/METADATA could not be read')
-            package('kernels-1', 'License: Apache-2.0')
-            # An exempt package that starts shipping its licence is exempt no more.
-            touch(site, 'kernels-1.dist-info/licenses/LICENSE')
-            stops(in_notices, 'kernels now ships a licence text')
+            pkg.check_licence_files(site)
             # A licenses folder without a licence file in it is no licence.
             touch(site, 'd-1.dist-info/licenses/AUTHORS')
-            stops({'tokenizers': 'Apache-2.0', 'huggingface_hub': 'Apache-2.0'}, 'd-1.dist-info has no licence text')
-        # Every licence the notices carry has its text there.
-        self.assertTrue((pkg.ROOT / 'textslinger/licenses/apache-2.0/LICENSE-2.0.txt').is_file())
-        self.assertLessEqual(set(self.pins['neural']['licences_in_notices'].values()), set(pkg.LICENCE_SPELLINGS))
-
-    def test_bundled_cpp_runtime_files_are_listed_with_their_versions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            site = Path(directory)
-            for path, version in (('numpy.libs/msvcp140-ab.dll', (14, 40, 33810, 0)),
-                                  ('sentencepiece.libs/vcomp140-cd.dll', (14, 51, 36231, 0))):
-                (site / path).parent.mkdir(exist_ok=True)
-                (site / path).write_bytes(fixed_file_info(version))
-            touch(site, 'numpy.libs/libopenblas.dll', 'torch/lib/msvcp140.dll')
-            self.assertEqual(pkg.bundled_msvc(site), [('numpy.libs/msvcp140-ab.dll', '14.40.33810.0'),
-                                                      ('sentencepiece.libs/vcomp140-cd.dll', '14.51.36231.0')])
-
-    def test_the_model_is_converted_its_tokenizer_copied_and_its_weights_checked(self):
-        with tempfile.TemporaryDirectory() as directory:
-            work, destination = Path(directory, 'work'), Path(directory, 'model')
-            source = work / 'neural-source-m'
-            touch(source, *pkg.MODEL_TOKENIZER)
-            destination.mkdir()
-            (destination / 'stale.bin').write_text('old')
-
-            def convert(python, script, folder, target, env):
-                self.assertEqual((env['HF_HUB_OFFLINE'], env['TRANSFORMERS_OFFLINE']), ('1', '1'))
-                Path(target).mkdir()
-                Path(target, 'model.safetensors').write_text('weights')
-
-            model = {'name': 'm', 'files': {}, 'download_urls': [],
-                     'safetensors_sha256': hashlib.sha256(b'weights').hexdigest()}
-            with unittest.mock.patch.object(pkg, 'run_script', convert):
-                pkg.neural_model(model, work, destination, 'python')
-                self.assertEqual(sorted(p.name for p in destination.iterdir()),
-                                 sorted([*pkg.MODEL_TOKENIZER, 'model.safetensors']))
-                model['safetensors_sha256'] = '0' * 64
-                with self.assertRaises(SystemExit):
-                    pkg.neural_model(model, work, destination, 'python')
+            with self.assertRaisesRegex(SystemExit, 'd-1.dist-info'):
+                pkg.check_licence_files(site)
 
 
 class Record(unittest.TestCase):
@@ -677,7 +390,7 @@ class RuntimeContract(unittest.TestCase):
         self.root = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         self.output = self.root / 'out'
         self.install = contexts.enter_context(unittest.mock.patch.object(pkg, 'install_runtime'))
-        for name in ('smoke_test', 'neural_smoke_test', 'check_native_dependencies'):
+        for name in ('smoke_test', 'check_native_dependencies'):
             contexts.enter_context(unittest.mock.patch.object(pkg, name))
 
     def install_fixture(self, target):
@@ -687,23 +400,13 @@ class RuntimeContract(unittest.TestCase):
         touch(runtime, pkg.layout(target)['python'], 'model/' + self.pins['model']['name'])
         site = runtime / pkg.layout(target)['site']
         touch(site, 'textslinger-1.dist-info/LICENSE')
-        neural = None
-        if target in NEURAL_TARGETS:
-            for name, licence in self.pins['neural']['licences_in_notices'].items():
-                info = site / f'{name}-1.dist-info'
-                info.mkdir()
-                (info / 'METADATA').write_text(f'License-Expression: {licence}\n')
-            touch(self.root, pkg.MODEL_CARD)
-            touch(runtime, 'model/neural/model.safetensors', 'model/words.tsv')
-            neural = pkg.NeuralRuntime({'model': 'model/neural', 'words': 'model/words.tsv'},
-                                       {'torch': 'test-version'}, pkg.NeuralNotices(self.root / pkg.MODEL_CARD))
-        self.install.return_value = pkg.InstalledRuntime(runtime, licenses, neural)
+        self.install.return_value = pkg.InstalledRuntime(runtime, licenses)
         return site
 
     def test_intel_mac_missing_licence_stops_before_archiving(self):
         target = 'x86_64-apple-darwin'
         touch(self.install_fixture(target), 'missing-1.dist-info/METADATA')
-        with self.assertRaisesRegex(SystemExit, 'missing-1.dist-info has no licence text'):
+        with self.assertRaisesRegex(SystemExit, 'missing-1.dist-info'):
             pkg.package(self.output, self.root, target=target)
         self.assertFalse(list(self.output.iterdir()))
 
@@ -730,13 +433,7 @@ class RuntimeContract(unittest.TestCase):
                     self.assertEqual(versions[name], self.pins[name]['version'])
                 for name in ('textslinger', 'numpy'):
                     self.assertEqual(versions[name], self.pins['packages'][name]['version'])
-                if target in NEURAL_TARGETS:
-                    self.assertEqual(versions['torch'], 'test-version')
-                    self.assertIn(manifest['neural']['model'] + '/model.safetensors', files)
-                    self.assertIn(manifest['neural']['words'], files)
-                else:
-                    self.assertNotIn('neural', manifest)
-                    self.assertNotIn('torch', versions)
+                self.assertNotIn('neural', manifest)
 
 
 class Zip(unittest.TestCase):
