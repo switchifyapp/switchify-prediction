@@ -10,9 +10,11 @@ covers the archive layout, supported targets and release workflow.
 Greptile has scored most pull requests here 5/5. The ones that scored lower
 shared a few causes. Check each of these before opening a pull request.
 
-- **Test what ships.** Run the smoke test against the archive as a user gets
-  it: extracted to a new location, started with its own interpreter. A test
-  that runs from the build folder can pass while the archive is broken.
+- **Test what ships.** The build runs its smoke test on the build folder,
+  before the ZIP is written. When a change touches archiving, the archive
+  layout or file permissions, also extract the built archive to a new folder
+  and run the predictor with its own interpreter. Say in the pull request
+  that you did.
 - **Assert what callers use.** When output has fields that Switchify PC reads
   (manifest entries, archive names, checksums), a test must check each one, so
   it fails if a field is dropped or renamed.
@@ -22,8 +24,9 @@ shared a few causes. Check each of these before opening a pull request.
   happen, and that an integrity failure is still reported.
 - **Every input is pinned.** Each file a build or script reads from outside
   the repository, cached or fresh, is checked against a hash before use.
-- **Runs do not share scratch files.** Two builds at once, or two targets,
-  must not write the same temporary or partial file.
+- **Runs do not share scratch files.** Partial downloads and scratch folders
+  have fixed names inside the `--work` folder. Give each build that runs at
+  the same time its own `--work` folder, and keep that true in CI.
 - **Claims match the code.** Documentation and release notes say only what
   the code does or measures. Check each number and each "includes" against
   the code that produced it.
