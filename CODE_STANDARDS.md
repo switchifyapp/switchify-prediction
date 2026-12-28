@@ -65,5 +65,7 @@ review, add a test for it.
 4. Does every target still predict with the bundled model?
 5. Are new platform requirements and licence terms documented in the
    [runtime guide](docs/textslinger-runtime.md) or bundled notices as appropriate?
+6. Does the change pass every check under Review readiness in
+   [`AGENTS.md`](AGENTS.md)?
 
 Adapted from the [Switchify PC code standards](https://github.com/switchifyapp/switchify-pc/blob/7368ae3f4b5791d04e792b20d72bdbec2a380e78/CODE_STANDARDS.md).
